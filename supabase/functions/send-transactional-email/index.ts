@@ -6,6 +6,7 @@ import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors'
 import { TEMPLATES } from '../_shared/transactional-email-templates/registry.ts'
 import { redactEmail } from '../_shared/privacy.ts'
 import { buildSaleReceipt, SALE_RECEIPT_DAILY_LIMIT } from '../_shared/sale-receipt.ts'
+import { invitationLimitMessage, invitationLogMetadata } from '../_shared/invitation-limits.ts'
 
 // Configuration baked in at scaffold time — do NOT change these manually.
 // To update, re-run the email domain setup flow.
@@ -254,6 +255,17 @@ Deno.serve(async (req) => {
       if (!membership || !membership.is_active || !['owner', 'admin'].includes(membership.role)) {
         return jsonError('Not allowed', 403)
       }
+
+      // Límites de envío (S5): por invitación, por negocio y por quien invita, en 24 h.
+      const send = { invitationId: invitation.id, businessId: invitation.business_id, senderId: caller.id }
+      let limitMessage: string | null
+      try {
+        limitMessage = await invitationLimitMessage(supabase, send)
+      } catch {
+        return jsonError('No se pudo comprobar los envíos anteriores', 500)
+      }
+      if (limitMessage) return jsonError(limitMessage, 429)
+      logMetadata = invitationLogMetadata(send)
 
       const { data: business } = await supabase
         .from('businesses')

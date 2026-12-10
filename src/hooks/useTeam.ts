@@ -51,13 +51,19 @@ export function useTeam() {
       });
 
       if (error) {
+        // Límite de envíos de invitaciones (S5): el servidor responde 429 con el motivo.
+        const ctx = (error as { context?: Response }).context;
+        if (ctx?.status === 429) {
+          const body = await ctx.clone().json().catch(() => null);
+          return { ok: false, reason: 'limit' as const, message: typeof body?.error === 'string' ? body.error : null };
+        }
         console.error('send-transactional-email failed:', error);
-        return { ok: false, reason: 'error' as const };
+        return { ok: false, reason: 'error' as const, message: null };
       }
       if (data?.success === false) {
-        return { ok: false, reason: (data?.reason as string) ?? 'error' };
+        return { ok: false, reason: (data?.reason as string) ?? 'error', message: null };
       }
-      return { ok: true, reason: null };
+      return { ok: true, reason: null, message: null };
     },
     [],
   );
@@ -141,7 +147,7 @@ export function useTeam() {
         title: 'Invitación creada',
         description: sent.ok
           ? `Hemos enviado un correo a ${cleanEmail}.`
-          : `No pudimos enviar el correo automáticamente. Copia el enlace y compártelo con ${cleanEmail}.`,
+          : sent.message ?? `No pudimos enviar el correo automáticamente. Copia el enlace y compártelo con ${cleanEmail}.`,
         variant: sent.ok ? undefined : 'destructive',
       });
       await fetchAll();
@@ -167,9 +173,10 @@ export function useTeam() {
       toast({
         title: 'No se pudo reenviar',
         description:
-          sent.reason === 'email_suppressed'
+          sent.message ??
+          (sent.reason === 'email_suppressed'
             ? 'Ese correo está dado de baja o rebotó. Comparte el enlace manualmente.'
-            : 'Revisa el estado del envío de correos e inténtalo de nuevo, o comparte el enlace manualmente.',
+            : 'Revisa el estado del envío de correos e inténtalo de nuevo, o comparte el enlace manualmente.'),
         variant: 'destructive',
       });
       return false;
