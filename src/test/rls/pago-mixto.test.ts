@@ -156,6 +156,19 @@ describe.skipIf(!RLS_DB_URL)('RLS · pago mixto', () => {
     expect(porForma.mixed).toBeUndefined();
   });
 
+  it('las ventas en vivo (0064) también reparten la mixta, que cuenta como una sola venta', async () => {
+    const hoy = new Date().toISOString().slice(0, 10);
+    const [r] = await asUser(sql, owner, (tx) => tx<{ j: { current: { sales_count: number }; by_payment: { m: string; cur_sales: number; cur_count: number }[] } }[]>`
+      SELECT public.get_sales_report_v2(${negocio}, ${hoy}::date, ${hoy}::date, 'store') AS j`);
+    const porForma = Object.fromEntries(r.j.by_payment.map((p) => [p.m, Number(p.cur_sales)]));
+    expect(porForma).toMatchObject({ card: 129 + 79 + 129 + 60, cash: 50 + 129 + 40, store_credit: 29 });
+    expect(porForma.mixed).toBeUndefined();
+    // 5 ventas: tarjeta sin caja, mixta, efectivo, tarjeta y mixta con vale.
+    expect(Number(r.j.current.sales_count)).toBe(5);
+    const veces = Object.fromEntries(r.j.by_payment.map((p) => [p.m, Number(p.cur_count)]));
+    expect(veces).toMatchObject({ card: 4, cash: 3, store_credit: 1 });
+  });
+
   it('las formas de pago se leen en el negocio; fuera no, y nadie las escribe a mano', async () => {
     const [v] = await sql<{ id: string }[]>`SELECT id FROM sales WHERE business_id = ${negocio} AND payment_method = 'mixed' LIMIT 1`;
     const propias = await asUser(sql, staff, (tx) => tx`SELECT method FROM sale_payments WHERE sale_id = ${v.id}`);
@@ -185,7 +198,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · pago mixto', () => {
     const [c] = await sql<{ id: string }[]>`
       INSERT INTO sales (business_id, sale_number, subtotal, tax, total, payment_method, voucher_amount)
       VALUES (${negocio}, 'VTA-OLD3', 41.32, 8.68, 50, 'store_credit', 50) RETURNING id`;
-    const migracion = readFileSync(resolve(process.cwd(), 'drizzle/migrations/0065_0065_pago_mixto.sql'), 'utf8');
+    const migracion = readFileSync(resolve(process.cwd(), 'drizzle/migrations/0065_pago_mixto.sql'), 'utf8');
     await sql.unsafe(migracion);
     await sql.unsafe(migracion);
     expect(await pagosDe(a.id)).toEqual([{ method: 'card', amount: 50, cash_received: null, change_given: null }]);

@@ -9,7 +9,8 @@
 -- · sales.payment_method sigue igual para lo de siempre y vale 'mixed' cuando hay dos formas.
 -- · create_sale_with_items gana _payments (al final, con DEFAULT NULL): sin él, todo como antes.
 -- · Lo que suma por forma de pago reparte las ventas mixtas: efectivo esperado en caja, resumen
---   del cierre, resumen por vendedor e informe de ventas. Las demás ventas se cuentan como antes.
+--   del cierre, resumen por vendedor e informes de ventas (get_sales_report y get_sales_report_v2,
+--   de la 0064). Las demás ventas se cuentan como antes.
 --
 -- Aditiva e idempotente.
 
@@ -755,3 +756,269 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.get_sales_report(uuid, date, date) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_sales_report(uuid, date, date) TO authenticated, service_role;
+
+-- 8. Ventas en vivo (0064): las mixtas, repartidas por forma de pago ---------------------------
+CREATE OR REPLACE FUNCTION public.get_sales_report_v2(_business_id uuid, _from date, _to date, _channel text DEFAULT 'all')
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $$
+DECLARE
+  _tz text;
+  _pf date;
+  _pt date;
+  _local_now timestamp;
+  _prev_end timestamptz;
+  _cut text;
+  _see_sellers boolean;
+  _result jsonb;
+BEGIN
+  IF NOT can_see_sales(_business_id) THEN
+    RAISE EXCEPTION 'No tienes permiso para ver las ventas' USING ERRCODE = '42501';
+  END IF;
+  IF _from IS NULL OR _to IS NULL OR _from > _to THEN
+    RAISE EXCEPTION 'Periodo no válido' USING ERRCODE = '22023';
+  END IF;
+  IF _to - _from > 1096 THEN
+    RAISE EXCEPTION 'El periodo no puede pasar de 3 años' USING ERRCODE = '22023';
+  END IF;
+  IF _channel IS NULL OR _channel NOT IN ('all', 'store', 'online') THEN
+    RAISE EXCEPTION 'Canal no válido' USING ERRCODE = '22023';
+  END IF;
+  _see_sellers := has_business_role(_business_id, 'owner');
+
+  SELECT COALESCE(NULLIF(b.timezone, ''), 'Europe/Madrid') INTO _tz FROM businesses b WHERE b.id = _business_id;
+  BEGIN
+    PERFORM now() AT TIME ZONE _tz;
+  EXCEPTION WHEN invalid_parameter_value THEN
+    _tz := 'Europe/Madrid';
+  END;
+
+  -- Mismo periodo un año antes (el 29 de febrero cae en el 28).
+  _pf := (_from - interval '1 year')::date;
+  _pt := (_to - interval '1 year')::date;
+  _prev_end := (_pt + 1)::timestamp AT TIME ZONE _tz;
+  -- «Hoy»: el año anterior solo hasta la misma hora.
+  _local_now := now() AT TIME ZONE _tz;
+  IF _from = _to AND _to = _local_now::date THEN
+    _prev_end := (_pt + _local_now::time) AT TIME ZONE _tz;
+    _cut := to_char(_local_now, 'HH24:MI');
+  END IF;
+
+  WITH rng AS (
+    SELECT 'cur'::text AS per, _from::timestamp AT TIME ZONE _tz AS a, (_to + 1)::timestamp AT TIME ZONE _tz AS b
+    UNION ALL
+    SELECT 'prev', _pf::timestamp AT TIME ZONE _tz, _prev_end
+  ),
+  lines AS (
+    -- Caja de PYMOVA: ventas
+    SELECT r.per, 'store'::text AS ch, 'pymova'::text AS src, (s.created_at AT TIME ZONE _tz)::date AS d,
+           'sale'::text AS kind, s.total::numeric AS amount,
+           COALESCE(s.seller_employee_id::text, 'none') AS seller_key,
+           COALESCE(s.payment_method, 'other')::text AS pay, COALESCE(s.voucher_amount, 0)::numeric AS voucher,
+           0::numeric AS shipping, s.id AS sid
+    FROM rng r JOIN sales s ON s.business_id = _business_id AND s.created_at >= r.a AND s.created_at < r.b
+    UNION ALL
+    -- Caja de PYMOVA: devoluciones (a quien las hizo, por la forma en que se reembolsó)
+    SELECT r.per, 'store', 'pymova', (x.created_at AT TIME ZONE _tz)::date, 'return', -x.total::numeric,
+           COALESCE(x.seller_employee_id::text, 'none'), COALESCE(x.refund_method, 'other')::text, 0, 0, NULL::uuid
+    FROM rng r JOIN sale_returns x ON x.business_id = _business_id AND x.created_at >= r.a AND x.created_at < r.b
+    UNION ALL
+    -- Tickets de Stockagile
+    SELECT r.per, 'store', 'stockagile', (k.sold_at AT TIME ZONE _tz)::date,
+           CASE WHEN NOT k.is_return THEN 'sale' WHEN k.total <= 0 THEN 'return' ELSE 'exchange' END,
+           k.total::numeric, 'stockagile',
+           CASE
+             WHEN k.payment_methods IS NULL OR btrim(k.payment_methods) = '' THEN 'none'
+             WHEN lower(k.payment_methods) ~ '(metálico|metalico|efectivo|cash)'
+              AND lower(k.payment_methods) ~ '(tarjeta|card)' THEN 'cash_card'
+             WHEN lower(k.payment_methods) ~ '(metálico|metalico|efectivo|cash)' THEN 'cash'
+             WHEN lower(k.payment_methods) ~ '(tarjeta|card)' THEN 'card'
+             ELSE 'other'
+           END,
+           0, 0, NULL::uuid
+    FROM rng r JOIN stockagile_sales k ON k.business_id = _business_id AND NOT k.deleted
+      AND k.sold_at >= r.a AND k.sold_at < r.b
+    UNION ALL
+    -- Pedidos de la web (los que son ventas de la caja de PYMOVA ya están arriba)
+    SELECT r.per, 'online', 'shopify', (o.created_at AT TIME ZONE _tz)::date,
+           CASE WHEN g.returned THEN 'online_returned' ELSE 'sale' END,
+           CASE WHEN g.returned THEN 0 ELSE o.total END::numeric, NULL, 'web', 0,
+           CASE WHEN g.returned THEN 0 ELSE o.shipping_cost END::numeric, NULL::uuid
+    FROM rng r
+    JOIN online_orders o ON o.business_id = _business_id AND o.created_at >= r.a AND o.created_at < r.b
+    CROSS JOIN LATERAL (
+      SELECT o.status::text = 'returned' OR (o.payment_status = 'refunded' AND o.total <= 0) AS returned
+    ) g
+    WHERE o.source = 'shopify' AND o.status::text <> 'cancelled' AND o.payment_status IS DISTINCT FROM 'voided'
+      AND NOT EXISTS (SELECT 1 FROM sales s WHERE s.business_id = _business_id AND s.shopify_order_gid = o.external_id)
+  ),
+  f AS (
+    SELECT * FROM lines l WHERE _channel = 'all' OR l.ch = _channel
+  ),
+  kpi AS (
+    SELECT p.per,
+           count(*) FILTER (WHERE f.kind = 'sale') AS sales_count,
+           COALESCE(sum(f.amount) FILTER (WHERE f.kind = 'sale'), 0) AS sales_total,
+           count(*) FILTER (WHERE f.kind = 'return') AS returns_count,
+           -COALESCE(sum(f.amount) FILTER (WHERE f.kind = 'return'), 0) AS returns_total,
+           count(*) FILTER (WHERE f.kind = 'exchange') AS exchanges_count,
+           COALESCE(sum(f.amount) FILTER (WHERE f.kind = 'exchange'), 0) AS exchanges_total,
+           count(*) FILTER (WHERE f.kind = 'online_returned') AS online_returned_count,
+           COALESCE(sum(f.shipping), 0) AS shipping_total,
+           COALESCE(sum(f.amount), 0) AS net_total
+    FROM (VALUES ('cur'), ('prev')) p(per) LEFT JOIN f ON f.per = p.per
+    GROUP BY p.per
+  ),
+  -- Tienda y online por separado, siempre, aunque se filtre por uno.
+  chan AS (
+    SELECT c.ch AS channel,
+           count(*) FILTER (WHERE l.per = 'cur' AND l.kind = 'sale') AS cur_count,
+           COALESCE(sum(l.amount) FILTER (WHERE l.per = 'cur'), 0) AS cur_net,
+           COALESCE(sum(l.shipping) FILTER (WHERE l.per = 'cur'), 0) AS cur_shipping,
+           count(*) FILTER (WHERE l.per = 'cur' AND l.kind = 'online_returned') AS cur_returned,
+           count(*) FILTER (WHERE l.per = 'prev' AND l.kind = 'sale') AS prev_count,
+           COALESCE(sum(l.amount) FILTER (WHERE l.per = 'prev'), 0) AS prev_net
+    FROM (VALUES ('store'), ('online')) c(ch) LEFT JOIN lines l ON l.ch = c.ch
+    GROUP BY c.ch
+  ),
+  kpi_src AS (
+    SELECT f.per, f.src,
+           count(*) FILTER (WHERE f.kind = 'sale') AS sales_count,
+           COALESCE(sum(f.amount) FILTER (WHERE f.kind = 'sale'), 0) AS sales_total,
+           COALESCE(sum(f.amount), 0) AS net_total
+    FROM f GROUP BY f.per, f.src
+  ),
+  paylines AS (
+    SELECT l.per, l.kind, v.m, v.a
+    FROM f l
+    CROSS JOIN LATERAL (VALUES (l.pay, l.amount - l.voucher), ('store_credit', l.voucher)) v(m, a)
+    WHERE l.kind <> 'online_returned' AND l.pay <> 'mixed'
+      AND ((v.m = l.pay AND (l.voucher = 0 OR v.a > 0)) OR (v.m = 'store_credit' AND l.voucher > 0))
+    UNION ALL
+    -- Venta mixta (0065): cada forma de pago con su parte; el vale, aparte. En los KPI sigue
+    -- contando como una sola venta (una línea en «lines»).
+    SELECT l.per, l.kind, sp.method, sp.amount
+    FROM f l JOIN sale_payments sp ON sp.sale_id = l.sid
+    WHERE l.pay = 'mixed'
+    UNION ALL
+    SELECT l.per, l.kind, 'store_credit', l.voucher
+    FROM f l
+    WHERE l.pay = 'mixed' AND l.voucher > 0
+  ),
+  pay AS (
+    SELECT p.m,
+           count(*) FILTER (WHERE p.per = 'cur' AND p.kind = 'sale') AS cur_count,
+           COALESCE(sum(p.a) FILTER (WHERE p.per = 'cur' AND p.kind = 'sale'), 0) AS cur_sales,
+           COALESCE(sum(p.a) FILTER (WHERE p.per = 'cur'), 0) AS cur_net,
+           count(*) FILTER (WHERE p.per = 'prev' AND p.kind = 'sale') AS prev_count,
+           COALESCE(sum(p.a) FILTER (WHERE p.per = 'prev' AND p.kind = 'sale'), 0) AS prev_sales,
+           COALESCE(sum(p.a) FILTER (WHERE p.per = 'prev'), 0) AS prev_net
+    FROM paylines p GROUP BY p.m
+  ),
+  sel AS (
+    SELECT f.seller_key,
+           count(*) FILTER (WHERE f.per = 'cur' AND f.kind = 'sale') AS cur_count,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'cur' AND f.kind = 'sale'), 0) AS cur_sales,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'cur'), 0) AS cur_net,
+           count(*) FILTER (WHERE f.per = 'prev' AND f.kind = 'sale') AS prev_count,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'prev' AND f.kind = 'sale'), 0) AS prev_sales,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'prev'), 0) AS prev_net
+    FROM f WHERE _see_sellers AND f.ch = 'store'
+    GROUP BY f.seller_key
+  ),
+  -- Cada fila del año anterior se coloca en su día un año después.
+  dayagg AS (
+    SELECT CASE WHEN f.per = 'cur' THEN f.d ELSE (f.d + interval '1 year')::date END AS d,
+           count(*) FILTER (WHERE f.per = 'cur' AND f.kind = 'sale') AS cur_count,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'cur' AND f.ch = 'store'), 0) AS cur_store,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'cur' AND f.ch = 'online'), 0) AS cur_online,
+           count(*) FILTER (WHERE f.per = 'prev' AND f.kind = 'sale') AS prev_count,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'prev' AND f.ch = 'store'), 0) AS prev_store,
+           COALESCE(sum(f.amount) FILTER (WHERE f.per = 'prev' AND f.ch = 'online'), 0) AS prev_online
+    FROM f GROUP BY 1
+  ),
+  monthagg AS (
+    SELECT date_trunc('month', a.d::timestamp)::date AS m,
+           sum(a.cur_count) AS cur_count, sum(a.cur_store) AS cur_store, sum(a.cur_online) AS cur_online,
+           sum(a.prev_count) AS prev_count, sum(a.prev_store) AS prev_store, sum(a.prev_online) AS prev_online
+    FROM dayagg a
+    WHERE a.d BETWEEN _from AND _to
+    GROUP BY 1
+  ),
+  -- Las 10 ventas más recientes (sin datos de clientas), sea cual sea el periodo.
+  latest AS (
+    SELECT u.at, u.ch, u.amount
+    FROM (
+      (SELECT s.created_at AS at, 'store'::text AS ch, s.total::numeric AS amount FROM sales s
+       WHERE s.business_id = _business_id AND _channel <> 'online'
+       ORDER BY s.created_at DESC LIMIT 10)
+      UNION ALL
+      (SELECT k.sold_at, 'store', k.total::numeric FROM stockagile_sales k
+       WHERE k.business_id = _business_id AND _channel <> 'online' AND NOT k.deleted AND NOT k.is_return
+       ORDER BY k.sold_at DESC LIMIT 10)
+      UNION ALL
+      (SELECT o.created_at, 'online', o.total::numeric FROM online_orders o
+       WHERE o.business_id = _business_id AND _channel <> 'store' AND o.source = 'shopify'
+         AND o.status::text NOT IN ('cancelled', 'returned') AND o.payment_status IS DISTINCT FROM 'voided'
+         AND NOT (o.payment_status = 'refunded' AND o.total <= 0)
+         AND NOT EXISTS (SELECT 1 FROM sales s WHERE s.business_id = _business_id AND s.shopify_order_gid = o.external_id)
+       ORDER BY o.created_at DESC LIMIT 10)
+    ) u
+    ORDER BY u.at DESC LIMIT 10
+  )
+  SELECT jsonb_build_object(
+    'period', jsonb_build_object('from', _from, 'to', _to),
+    'previous', jsonb_build_object('from', _pf, 'to', _pt),
+    'prior_until', _cut,
+    'channel', _channel,
+    'can_see_sellers', _see_sellers,
+    'generated_at', now(),
+    'current', (SELECT to_jsonb(k) - 'per' FROM kpi k WHERE k.per = 'cur'),
+    'prior', (SELECT to_jsonb(k) - 'per' FROM kpi k WHERE k.per = 'prev'),
+    'by_channel', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.channel DESC) FROM chan c),
+    'by_source', COALESCE((
+      SELECT jsonb_agg(to_jsonb(k) ORDER BY k.src, k.per) FROM kpi_src k), '[]'::jsonb),
+    'by_payment', COALESCE((
+      SELECT jsonb_agg(to_jsonb(p) ORDER BY p.cur_net DESC, p.prev_net DESC, p.m) FROM pay p), '[]'::jsonb),
+    'by_seller', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'seller_key', s.seller_key,
+        'name', CASE s.seller_key
+                  WHEN 'none' THEN 'Sin vendedor'
+                  WHEN 'stockagile' THEN 'Stockagile (sin vendedor)'
+                  ELSE public.employee_display_name(s.seller_key::uuid) END,
+        'cur_count', s.cur_count, 'cur_sales', s.cur_sales, 'cur_net', s.cur_net,
+        'prev_count', s.prev_count, 'prev_sales', s.prev_sales, 'prev_net', s.prev_net)
+        ORDER BY s.cur_net DESC, s.prev_net DESC, s.seller_key)
+      FROM sel s), '[]'::jsonb),
+    'by_month', (
+      SELECT jsonb_agg(jsonb_build_object(
+        'month', to_char(g.m, 'YYYY-MM'),
+        'cur_count', COALESCE(a.cur_count, 0), 'cur_store', COALESCE(a.cur_store, 0),
+        'cur_online', COALESCE(a.cur_online, 0),
+        'prev_count', COALESCE(a.prev_count, 0), 'prev_store', COALESCE(a.prev_store, 0),
+        'prev_online', COALESCE(a.prev_online, 0)) ORDER BY g.m)
+      FROM generate_series(date_trunc('month', _from::timestamp), date_trunc('month', _to::timestamp), interval '1 month') g(m)
+      LEFT JOIN monthagg a ON a.m = g.m::date),
+    'by_day', CASE WHEN _to - _from > 92 THEN '[]'::jsonb ELSE (
+      SELECT jsonb_agg(jsonb_build_object(
+        'date', g.d::date,
+        'cur_count', COALESCE(a.cur_count, 0), 'cur_store', COALESCE(a.cur_store, 0),
+        'cur_online', COALESCE(a.cur_online, 0),
+        'prev_count', COALESCE(a.prev_count, 0), 'prev_store', COALESCE(a.prev_store, 0),
+        'prev_online', COALESCE(a.prev_online, 0)) ORDER BY g.d)
+      FROM generate_series(_from::timestamp, _to::timestamp, interval '1 day') g(d)
+      LEFT JOIN dayagg a ON a.d = g.d::date) END,
+    'latest', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('at', l.at, 'channel', l.ch, 'amount', l.amount) ORDER BY l.at DESC)
+      FROM latest l), '[]'::jsonb)
+  ) INTO _result;
+
+  RETURN _result;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.get_sales_report_v2(uuid, date, date, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_sales_report_v2(uuid, date, date, text) TO authenticated, service_role;
