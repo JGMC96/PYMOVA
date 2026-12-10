@@ -449,6 +449,13 @@
       "when": 1794946701548,
       "tag": "0063_0063_vales_stockagile_tpv",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796901608473,
+      "tag": "0064_informes_ventas_en_vivo",
+      "breakpoints": true
     }
   ]
 }

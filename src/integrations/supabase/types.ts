@@ -3284,6 +3284,49 @@ export type Database = {
           },
         ]
       }
+      sales_report_access: {
+        Row: {
+          business_id: string
+          employee_id: string
+          granted_at: string
+          granted_by: string | null
+          id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          employee_id: string
+          granted_at?: string
+          granted_by?: string | null
+          id?: string
+          user_id: string
+        }
+        Update: {
+          business_id?: string
+          employee_id?: string
+          granted_at?: string
+          granted_by?: string | null
+          id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sales_report_access_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sales_report_access_employee_id_fkey"
+            columns: ["employee_id"]
+            isOneToOne: true
+            referencedRelation: "hr_employees"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       scheduled_job_tickets: {
         Row: {
           action: string
@@ -4348,6 +4391,7 @@ export type Database = {
         Args: { _business_id: string }
         Returns: boolean
       }
+      can_see_sales: { Args: { _business_id: string }; Returns: boolean }
       cash_movement_actor: {
         Args: { _authorization_id: string; _business_id: string }
         Returns: string
@@ -4911,6 +4955,12 @@ export type Database = {
           variant_id: string
         }[]
       }
+      get_sales_access: {
+        Args: { _business_id: string }
+        Returns: {
+          employee_id: string
+        }[]
+      }
       get_sales_by_seller: {
         Args: { _business_id: string; _from: string; _to: string }
         Returns: {
@@ -4925,6 +4975,15 @@ export type Database = {
       }
       get_sales_report: {
         Args: { _business_id: string; _from: string; _to: string }
+        Returns: Json
+      }
+      get_sales_report_v2: {
+        Args: {
+          _business_id: string
+          _channel?: string
+          _from: string
+          _to: string
+        }
         Returns: Json
       }
       get_security_audit_log: {
@@ -5312,6 +5371,10 @@ export type Database = {
       }
       set_purchase_order_status: {
         Args: { _business_id: string; _order_id: string; _status: string }
+        Returns: undefined
+      }
+      set_sales_access: {
+        Args: { _allowed: boolean; _business_id: string; _employee_id: string }
         Returns: undefined
       }
       shopify_pending_pos_work: {
