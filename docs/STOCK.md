@@ -25,7 +25,9 @@ PYMOVA sigue a Shopify. Su cifra es la de la ubicación de la tienda más los en
 | Compra recibida (0040) | Igual que una devolución | Igual que una devolución | Igual que una devolución |
 | Ajuste de stock en PYMOVA, con PIN (0057) | Solo Stockagile, al copiar. PYMOVA no envía nada a Shopify | Movimiento `stockagile_stock_moves` | Ajusta al guardar |
 | Venta web | Shopify, al entrar el pedido; después Stockagile copia | Por el pedido | Solo por los avisos: las líneas web no tienen la talla enlazada |
-| Devolución o cambio web | Sin comprobar: depende de si se repone en Shopify o se da de alta en Stockagile | — | Solo por los avisos |
+| Devolución o cancelación web, repuesta en Shopify | Shopify, al reembolsar | PYMOVA le manda el +1 con el aviso `refunds/create` (`stockagile_stock_moves`, origen `shopify_refund_line_items`, en el almacén de esa ubicación). **No darla de alta a mano en Stockagile**: contaría dos veces | Por los avisos. El +1 de Stockagile no cuenta como pendiente |
+| Devolución web sin reponer en Shopify | Nada | Si el par vuelve, se da de alta a mano en Stockagile, que copia a Shopify | Por los avisos |
+| Cambio de talla con la devolución nativa de Shopify | La parte devuelta, como una devolución repuesta; el artículo nuevo, como una venta web | Sin comprobar con un cambio real | Por los avisos |
 | Venta o ajuste en Stockagile | Solo Stockagile, al copiar | — | Por los avisos. La copia de los tickets (`stockagile_sales`) no mueve stock |
 | Ajuste a mano en Shopify | Shopify. Stockagile no lo ve | No le llega | Por los avisos |
 | Refresco de las 03:00 (`shopify-stock-nocturno`) | Nada: solo lee Shopify | — | Se pone al día con Shopify |

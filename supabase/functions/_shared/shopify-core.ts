@@ -692,6 +692,60 @@ export function isPymovaPosOrder(order: { tags?: unknown } | null | undefined): 
   return tags.some((t) => t.trim() === POS_ORDER_TAG);
 }
 
+/** Línea de un reembolso de Shopify que repone stock en una ubicación. */
+export interface RestockedRefundLine {
+  /** Id de la línea del reembolso (refund_line_items[].id): identifica el +1. */
+  refundLineId: string;
+  variantGid: string;
+  locationGid: string;
+  quantity: number;
+}
+
+/**
+ * Líneas de un aviso refunds/create que reponen stock en Shopify: devoluciones (return) y
+ * cancelaciones (cancel), con su ubicación y su talla. Las que no reponen (no_restock), las
+ * antiguas (legacy_restock) y las que no traen ubicación, talla o cantidad no cuentan.
+ */
+export function restockedRefundLines(payload: unknown): RestockedRefundLine[] {
+  const raw = (payload as { refund_line_items?: unknown } | null)?.refund_line_items;
+  if (!Array.isArray(raw)) return [];
+  const lines: RestockedRefundLine[] = [];
+  for (const item of raw as Array<Record<string, unknown>>) {
+    const type = String(item?.restock_type ?? '').toLowerCase();
+    if (type !== 'return' && type !== 'cancel') continue;
+    const id = item.id;
+    const location = item.location_id;
+    const variant = (item.line_item as { variant_id?: unknown } | null)?.variant_id;
+    const quantity = Number(item.quantity);
+    if (id == null || location == null || variant == null) continue;
+    if (!Number.isInteger(quantity) || quantity <= 0) continue;
+    lines.push({
+      refundLineId: String(id),
+      variantGid: `gid://shopify/ProductVariant/${variant}`,
+      locationGid: `gid://shopify/Location/${location}`,
+      quantity,
+    });
+  }
+  return lines;
+}
+
+/**
+ * source_id fijo del +1 de una línea de reembolso en stockagile_stock_moves: el mismo aviso
+ * repetido da el mismo id y la cola (UNIQUE source_table, source_id) no lo encola dos veces.
+ */
+export async function refundLineSourceId(refundLineId: string): Promise<string> {
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`shopify-refund-line:${refundLineId}`)),
+  ).slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50; // forma de uuid (versión 5)
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Origen en stockagile_stock_moves de los +1 de las devoluciones y cancelaciones web. */
+export const REFUND_RESTOCK_SOURCE = 'shopify_refund_line_items';
+
 export const ORDER_TOPICS = [
   'orders/create',
   'orders/updated',
