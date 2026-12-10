@@ -115,14 +115,75 @@ export const DEFAULT_LABEL_CONFIG: LabelConfig = {
 const A4 = { width: 210, height: 297 };
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Configuración guardada → diseño completo (lo que falte, del diseño por defecto). */
+// La configuración se guarda como JSON y la puede escribir por la API cualquiera con permiso de
+// stock, así que cada valor que acaba en el HTML o el CSS de la etiqueta se reconstruye aquí:
+// listas cerradas para los textos de estilo y números acotados para las medidas (S2, auditoría
+// de seguridad). Un valor raro se cambia por el del diseño por defecto.
+const KINDS: readonly LabelFieldKind[] = ['name', 'color', 'size', 'price', 'sku', 'barcode', 'text'];
+const ALIGNS: readonly Align[] = ['left', 'center', 'right'];
+const POSITIONS: readonly BarcodePosition[] = ['left', 'top', 'bottom', 'right'];
+const MODES: readonly LabelSheet['mode'][] = ['sheet', 'roll'];
+const ORIENTATIONS: readonly LabelSheet['orientation'][] = ['portrait', 'landscape'];
+const MAX_FIELDS = 30;
+const MAX_TEXT = 200;
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T =>
+  allowed.includes(v as T) ? (v as T) : fallback;
+/** Número finito entre min y max; si no lo es, el valor por defecto. */
+const bounded = (v: unknown, min: number, max: number, fallback: number) => {
+  const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+const plainText = (v: unknown) => (typeof v === 'string' ? v.slice(0, MAX_TEXT) : '');
+
+function normalizeField(f: Record<string, unknown> & { kind: LabelFieldKind }): LabelField {
+  const base = newField(f.kind);
+  return {
+    id: typeof f.id === 'string' && /^[\w-]{1,40}$/.test(f.id) ? f.id : base.id,
+    kind: f.kind,
+    fontSize: bounded(f.fontSize, 5, 48, base.fontSize),
+    align: oneOf(f.align, ALIGNS, base.align),
+    bold: f.bold === true,
+    italic: f.italic === true,
+    underline: f.underline === true,
+    prefix: plainText(f.prefix),
+    text: plainText(f.text),
+    priceWithoutTax: f.priceWithoutTax === true,
+    barcodePosition: oneOf(f.barcodePosition, POSITIONS, base.barcodePosition),
+    barcodeNumbers: typeof f.barcodeNumbers === 'boolean' ? f.barcodeNumbers : base.barcodeNumbers,
+    barcodeSizeMm: bounded(f.barcodeSizeMm, 0, 100, base.barcodeSizeMm),
+  };
+}
+
+/** Configuración guardada → diseño completo y seguro (lo que falte o no valga, del diseño por defecto). */
 export function normalizeLabelConfig(raw: unknown): LabelConfig {
-  const r = (raw ?? {}) as Partial<LabelConfig>;
-  const sheet = { ...DEFAULT_LABEL_CONFIG.sheet, ...(r.sheet ?? {}) } as LabelSheet;
-  sheet.pageMarginsMm = { ...DEFAULT_LABEL_CONFIG.sheet.pageMarginsMm, ...(r.sheet?.pageMarginsMm ?? {}) };
-  sheet.rows = Math.min(Math.max(1, Math.floor(Number(sheet.rows) || 1)), 40);
-  sheet.cols = Math.min(Math.max(1, Math.floor(Number(sheet.cols) || 1)), 10);
-  const fields = Array.isArray(r.fields) ? r.fields.map((f) => newField(f.kind, f)) : DEFAULT_LABEL_CONFIG.fields;
+  const r = isObject(raw) ? raw : {};
+  const d = DEFAULT_LABEL_CONFIG.sheet;
+  const s = isObject(r.sheet) ? r.sheet : {};
+  const m = isObject(s.pageMarginsMm) ? s.pageMarginsMm : {};
+  const sheet: LabelSheet = {
+    mode: oneOf(s.mode, MODES, d.mode),
+    orientation: oneOf(s.orientation, ORIENTATIONS, d.orientation),
+    rows: Math.floor(bounded(s.rows, 1, 40, d.rows)),
+    cols: Math.floor(bounded(s.cols, 1, 10, d.cols)),
+    pageMarginsMm: {
+      top: bounded(m.top, 0, 100, d.pageMarginsMm.top),
+      right: bounded(m.right, 0, 100, d.pageMarginsMm.right),
+      bottom: bounded(m.bottom, 0, 100, d.pageMarginsMm.bottom),
+      left: bounded(m.left, 0, 100, d.pageMarginsMm.left),
+    },
+    rollWidthMm: bounded(s.rollWidthMm, 1, 500, d.rollWidthMm),
+    rollHeightMm: bounded(s.rollHeightMm, 1, 500, d.rollHeightMm),
+    paddingMm: bounded(s.paddingMm, 0, 30, d.paddingMm),
+    border: s.border === true,
+  };
+  const fields = Array.isArray(r.fields)
+    ? r.fields
+        .filter((f): f is Record<string, unknown> & { kind: LabelFieldKind } => isObject(f) && KINDS.includes(f.kind as LabelFieldKind))
+        .slice(0, MAX_FIELDS)
+        .map(normalizeField)
+    : DEFAULT_LABEL_CONFIG.fields;
   return { version: 1, sheet, fields };
 }
 
@@ -172,6 +233,11 @@ export function barcodeSvg(code: string | null): string {
 
 /** HTML de una etiqueta (contenido; el tamaño lo pone la hoja). */
 export function renderLabel(config: LabelConfig, data: LabelData, taxRate: number): string {
+  return labelHtml(normalizeLabelConfig(config), data, taxRate);
+}
+
+/** Como renderLabel, con la configuración ya normalizada. */
+function labelHtml(config: LabelConfig, data: LabelData, taxRate: number): string {
   const texts = config.fields
     .filter((f) => f.kind !== 'barcode')
     .map((f) => {
@@ -211,8 +277,8 @@ export function expandLabels<T>(rows: { data: T; quantity: number }[], startAt =
 }
 
 export function labelStyles(config: LabelConfig): string {
-  const { width, height } = labelSizeMm(config.sheet);
-  const s = config.sheet;
+  const s = normalizeLabelConfig(config).sheet;
+  const { width, height } = labelSizeMm(s);
   const page = s.mode === 'roll'
     ? `@page{size:${s.rollWidthMm}mm ${s.rollHeightMm}mm;margin:0}`
     : `@page{size:A4 ${s.orientation};margin:0}`;
@@ -236,24 +302,34 @@ export function labelStyles(config: LabelConfig): string {
 }
 
 /** Páginas con las etiquetas (null = hueco en blanco). */
-export function renderLabelPages(config: LabelConfig, labels: (LabelData | null)[], taxRate: number): string {
+export function renderLabelPages(raw: LabelConfig, labels: (LabelData | null)[], taxRate: number): string {
+  const config = normalizeLabelConfig(raw);
   const perPage = config.sheet.mode === 'roll' ? 1 : config.sheet.rows * config.sheet.cols;
   const pages: string[] = [];
   for (let i = 0; i < labels.length; i += perPage) {
     const cells = labels
       .slice(i, i + perPage)
-      .map((d) => `<div class="label">${d ? renderLabel(config, d, taxRate) : ''}</div>`)
+      .map((d) => `<div class="label">${d ? labelHtml(config, d, taxRate) : ''}</div>`)
       .join('');
     pages.push(`<div class="page">${cells}</div>`);
   }
   return pages.join('');
 }
 
+/**
+ * Atributo sandbox de los iframes de etiquetas: nunca ejecutan scripts. Para imprimir hace falta
+ * que la app escriba el documento (mismo origen) y que se pueda abrir el diálogo (modales).
+ */
+export const LABEL_PREVIEW_SANDBOX = '';
+export const LABEL_PRINT_SANDBOX = 'allow-same-origin allow-modals';
+
 /** Imprime (o guarda en PDF) las etiquetas en un iframe oculto. */
 export function printLabels(config: LabelConfig, labels: (LabelData | null)[], taxRate: number) {
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Etiquetas</title>
     <style>${labelStyles(config)}</style></head><body>${renderLabelPages(config, labels, taxRate)}</body></html>`;
   const iframe = document.createElement('iframe');
+  // Antes de insertarlo: el sandbox se aplica al documento que se crea al insertarlo.
+  iframe.setAttribute('sandbox', LABEL_PRINT_SANDBOX);
   iframe.setAttribute('aria-hidden', 'true');
   Object.assign(iframe.style, { position: 'fixed', right: '0', bottom: '0', width: '0', height: '0', border: '0' });
   document.body.appendChild(iframe);
