@@ -5,6 +5,9 @@ import {
   catalogAction,
   isCatalogTopic,
   isPymovaPosOrder,
+  REFUND_RESTOCK_SOURCE,
+  refundLineSourceId,
+  restockedRefundLines,
   levelFromInventoryWebhook,
   ORDER_TOPICS,
   orderGidFromPayload,
@@ -134,7 +137,12 @@ export async function processEvent(
         customerNote = ` · cliente no guardado: ${err instanceof Error ? err.message : 'error'}`;
       }
     }
-    return { status: 'processed', message: `${topic} · ${data.order.name}${customerNote}` };
+    // Devolución o cancelación web repuesta en Shopify: Stockagile no se entera y, al copiar su
+    // cifra, el par se perdía. Se le manda el +1 (docs/STOCK.md).
+    const restockNote = topic === 'refunds/create'
+      ? await queueRefundRestockForStockagile(admin, event.business_id, payload)
+      : '';
+    return { status: 'processed', message: `${topic} · ${data.order.name}${customerNote}${restockNote}` };
   }
 
   // Clientes: los cambios en Shopify se aplican a los que ya están en PYMOVA (los que han
@@ -196,6 +204,71 @@ export async function processEvent(
   }
 
   return { status: 'ignored', message: `Evento ${topic} sin acción asociada` };
+}
+
+/**
+ * Encola en stockagile_stock_moves un +1 por cada línea de un reembolso web que repone stock
+ * en Shopify, en el almacén de su ubicación. Shopify ya tiene el +1 (lo puso al reembolsar):
+ * PYMOVA no le manda nada, y su cifra no lo cuenta como pendiente (no es de stock_movements).
+ * Idempotente: el mismo aviso repetido no encola otro. Devuelve una nota para el mensaje.
+ */
+async function queueRefundRestockForStockagile(
+  admin: SupabaseClient,
+  businessId: string,
+  payload: Record<string, unknown>,
+): Promise<string> {
+  const lines = restockedRefundLines(payload);
+  if (lines.length === 0) return '';
+
+  const { data: stockagile } = await admin
+    .from('stockagile_connections')
+    .select('enabled')
+    .eq('business_id', businessId)
+    .maybeSingle();
+  if (!stockagile?.enabled) return '';
+
+  // Talla de PYMOVA por su id de Shopify (nunca por SKU).
+  const { data: levels, error: levelsError } = await admin
+    .from('shopify_inventory_levels')
+    .select('variant_external_id, local_product_id, local_variant_id')
+    .eq('business_id', businessId)
+    .in('variant_external_id', [...new Set(lines.map((l) => l.variantGid))]);
+  if (levelsError) throw levelsError;
+  const local = new Map<string, { local_product_id: string | null; local_variant_id: string | null }>();
+  for (const l of levels ?? []) {
+    if (l.variant_external_id && (l.local_variant_id || l.local_product_id)) local.set(l.variant_external_id, l);
+  }
+
+  const rows = [];
+  let missing = 0;
+  for (const line of lines) {
+    const match = local.get(line.variantGid);
+    if (!match) {
+      missing += line.quantity;
+      continue;
+    }
+    rows.push({
+      business_id: businessId,
+      local_product_id: match.local_product_id,
+      local_variant_id: match.local_variant_id,
+      quantity: line.quantity,
+      reason: 'web_return',
+      source_table: REFUND_RESTOCK_SOURCE,
+      source_id: await refundLineSourceId(line.refundLineId),
+      location_gid: line.locationGid,
+    });
+  }
+  if (rows.length > 0) {
+    const { error } = await admin
+      .from('stockagile_stock_moves')
+      .upsert(rows, { onConflict: 'source_table,source_id', ignoreDuplicates: true });
+    if (error) throw error;
+  }
+  const sent = rows.reduce((n, r) => n + r.quantity, 0);
+  return [
+    sent ? ` · +${sent} a Stockagile` : '',
+    missing ? ` · ${missing} sin emparejar en PYMOVA (no van a Stockagile)` : '',
+  ].join('');
 }
 
 /** Aviso de producto: lo lee en vivo de Shopify y lo crea, actualiza o desactiva. */
