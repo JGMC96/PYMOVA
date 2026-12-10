@@ -449,6 +449,27 @@
       "when": 1794946701548,
       "tag": "0063_0063_vales_stockagile_tpv",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796901608473,
+      "tag": "0064_informes_ventas_en_vivo",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796902350998,
+      "tag": "0065_pago_mixto",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796905026962,
+      "tag": "0066_quitar_copias_ventas_caja",
+      "breakpoints": true
     }
   ]
 }
