@@ -2925,6 +2925,55 @@ export type Database = {
           },
         ]
       }
+      sale_payments: {
+        Row: {
+          amount: number
+          business_id: string
+          cash_received: number | null
+          change_given: number | null
+          created_at: string
+          id: string
+          method: string
+          sale_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          business_id: string
+          cash_received?: number | null
+          change_given?: number | null
+          created_at?: string
+          id?: string
+          method: string
+          sale_id: string
+        }
+        Update: {
+          amount?: number
+          business_id?: string
+          cash_received?: number | null
+          change_given?: number | null
+          created_at?: string
+          id?: string
+          method?: string
+          sale_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sale_payments_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sale_payments_sale_id_fkey"
+            columns: ["sale_id"]
+            isOneToOne: false
+            referencedRelation: "sales"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sale_return_items: {
         Row: {
           id: string
@@ -4652,6 +4701,7 @@ export type Database = {
           _items: Json
           _notes?: string
           _payment_method?: string
+          _payments?: Json
           _register_session_id?: string
           _seller_session_id?: string
           _subtotal?: number
@@ -5298,6 +5348,16 @@ export type Database = {
       review_permission: {
         Args: { _approve: boolean; _notes?: string; _permission_id: string }
         Returns: undefined
+      }
+      sale_method_amount: {
+        Args: {
+          _method: string
+          _sale: Omit<
+            Database["public"]["Tables"]["sales"]["Row"],
+            Database["public"]["Tables"]["sales"]["ComputedFields"]
+          >
+        }
+        Returns: number
       }
       save_purchase_order: {
         Args: {
