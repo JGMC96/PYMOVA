@@ -82,7 +82,8 @@ export const PAYMENT_LABELS: Record<string, string> = {
   transfer: 'Transferencia',
   bizum: 'Bizum',
   store_credit: 'Vale',
-  mixed: 'Efectivo y tarjeta',
+  mixed: 'Varias formas de pago',
+  gift_card: 'Tarjeta regalo',
 }
 
 const DEFAULT_TAX_RATE = 21

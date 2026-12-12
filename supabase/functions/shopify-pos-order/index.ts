@@ -52,6 +52,7 @@ const PAYMENT_LABEL: Record<string, string> = {
   bizum: 'Bizum',
   transfer: 'Transferencia',
   store_credit: VOUCHER_GATEWAY,
+  gift_card: 'Tarjeta regalo',
 };
 
 interface SaleRow {

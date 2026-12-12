@@ -27,6 +27,9 @@ import { useStoreProfile } from '@/hooks/useStoreProfile';
 import { REFUND_LABELS, refundMethods } from '@/lib/storeProfiles';
 import { supabase } from '@/integrations/supabase/client';
 import { largestPaymentMethod } from '@/lib/cobro';
+import { useBusiness } from '@/contexts/BusinessContext';
+import { creditGiftCardReturn } from '@/hooks/useGiftCards';
+import { toast } from 'sonner';
 import { round2 } from '@/lib/tax';
 
 /** Lo cobrado en la línea por las unidades a devolver (con su descuento), igual que create_sale_return. */
@@ -57,8 +60,11 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
   const { profile } = useStoreProfile();
   const [refundMethod, setRefundMethod] = useState('cash');
   const [restock, setRestock] = useState(true);
-  /** Pago mixto (0065): lo que se pagó con cada forma, para proponer el reembolso. */
+  /** Pago mixto (0065) o tarjeta regalo (0067): lo que se pagó con cada forma, para proponer el reembolso. */
   const [mixedPays, setMixedPays] = useState<{ method: string; amount: number }[] | null>(null);
+  const { activeBusiness } = useBusiness();
+  // Con tarjeta regalo de Shopify, se puede devolver a la misma tarjeta.
+  const paidWithGiftCard = !!mixedPays?.some((p) => p.method === 'gift_card');
 
   useEffect(() => {
     if (!open || !saleId) return;
@@ -69,10 +75,11 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
     setQuantities({});
     setMixedPays(null);
     fetchSaleDetail(saleId).then((l) => { if (!cancelled) setLines(l); });
-    // Venta mixta: se propone devolver con la forma de pago que más pagó.
+    // Venta mixta o con tarjeta regalo: se propone devolver con la forma de pago que más pagó.
     void (async () => {
       const { data: sale } = await supabase.from('sales').select('payment_method').eq('id', saleId).maybeSingle();
-      if (cancelled || (sale as { payment_method?: string } | null)?.payment_method !== 'mixed') return;
+      const method = (sale as { payment_method?: string } | null)?.payment_method;
+      if (cancelled || (method !== 'mixed' && method !== 'gift_card')) return;
       const { data: pays } = await supabase.from('sale_payments' as never).select('method, amount').eq('sale_id', saleId);
       const list = ((pays ?? []) as unknown as { method: string; amount: number | string }[])
         .map((p) => ({ method: p.method, amount: Number(p.amount) }));
@@ -114,6 +121,15 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
       authorizationId,
     });
     if (!result && pick.seller) dropSession(pick.seller.sessionId);
+    if (result && refundMethod === 'gift_card' && activeBusiness?.id) {
+      // El saldo vuelve a la misma tarjeta en Shopify. Si falla, queda pendiente para reintentar.
+      try {
+        await creditGiftCardReturn(activeBusiness.id, result.id);
+        toast.success('Devuelto a la tarjeta regalo');
+      } catch (err) {
+        toast.error(`${err instanceof Error ? err.message : 'No se pudo devolver a la tarjeta regalo'}. Queda pendiente: un encargado puede reintentarlo en el Historial.`);
+      }
+    }
     if (result) {
       onOpenChange(false);
       onCompleted?.();
@@ -187,7 +203,7 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {refundMethods(profile).map((m) => (
+                    {[...refundMethods(profile), ...(paidWithGiftCard ? ['gift_card'] : [])].map((m) => (
                       <SelectItem key={m} value={m}>{REFUND_LABELS[m] ?? m}</SelectItem>
                     ))}
                   </SelectContent>

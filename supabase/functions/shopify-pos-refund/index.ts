@@ -67,7 +67,7 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
     .order('created_at', { ascending: true })
     .limit(20);
   // Pasarela de Shopify de cada forma de reembolso (las mismas que pone shopify-pos-order).
-  const REFUND_GATEWAY: Record<string, string> = { cash: 'Efectivo', card: 'Tarjeta' };
+  const REFUND_GATEWAY: Record<string, string> = { cash: 'Efectivo', card: 'Tarjeta', gift_card: 'Tarjeta regalo' };
 
   interface ReturnRow {
     id: string;
