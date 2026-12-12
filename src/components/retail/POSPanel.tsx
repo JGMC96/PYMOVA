@@ -2,7 +2,7 @@ import { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search, Plus, Minus, Trash2, CreditCard, Banknote,
   ScanLine, ArrowRightLeft, Layers, LayoutGrid, ChevronRight, ChevronDown,
-  MoreVertical, X, PenLine, Ticket, SplitSquareHorizontal,
+  MoreVertical, X, PenLine, Ticket, SplitSquareHorizontal, Gift,
 } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -37,6 +37,10 @@ import { cashChange, mixedPayments, mixedSplit, parseCash, quickCashAmounts } fr
 import { CashRegisterStaleBanner } from './CashRegisterStaleBanner';
 import { VariosDialog } from './VariosDialog';
 import { VoucherDialog, type AppliedVoucher } from './VoucherDialog';
+import { GiftCardDialog } from './GiftCardDialog';
+import { giftCardApplied, maskedGiftCard, newGiftCardKey, type AppliedGiftCard } from '@/lib/giftCards';
+import { debitGiftCard, voidGiftCardDebit, type GiftCardCharge } from '@/hooks/useGiftCards';
+import { useBusiness } from '@/contexts/BusinessContext';
 import { voucherApplied } from '@/lib/vales';
 import { matchesVarios } from '@/lib/varios';
 import { findByCode, POS_SEARCH_LIMIT, searchPosProducts, type PosSearchHit } from '@/lib/posSearch';
@@ -54,6 +58,7 @@ const PAYMENT_ICONS: Record<string, typeof Banknote> = {
   card: CreditCard,
   transfer: ArrowRightLeft,
   mixed: SplitSquareHorizontal,
+  gift_card: Gift,
 };
 
 export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {}) {
@@ -61,6 +66,7 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
   const { products, isLoading: productsLoading, refreshProducts } = useInventory({ inactiveWithStock: true });
   const { createSale, isCreating } = useRetailSales();
   const { settings } = useBusinessSettings();
+  const { activeBusiness } = useBusiness();
   const { profile } = useStoreProfile();
   const { openSession, refresh: refreshRegister } = useCashRegister();
   const sellerSession = useSellerSession();
@@ -85,6 +91,14 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
   const [variosOpen, setVariosOpen] = useState(false);
   const [voucher, setVoucher] = useState<AppliedVoucher | null>(null);
   const [voucherOpen, setVoucherOpen] = useState(false);
+  // Tarjeta regalo de Shopify (0067): se descuenta al cobrar, con una clave por intento.
+  const [giftCard, setGiftCardState] = useState<AppliedGiftCard | null>(null);
+  const [giftOpen, setGiftOpen] = useState(false);
+  const giftKeyRef = useRef<string | null>(null);
+  const setGiftCard = (g: AppliedGiftCard | null) => {
+    giftKeyRef.current = null;
+    setGiftCardState(g);
+  };
   const [ticket, setTicket] = useState<TicketData | null>(null);
   const [ticketOpen, setTicketOpen] = useState(false);
   const barcodeRef = useRef<HTMLInputElement>(null);
@@ -251,6 +265,7 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
     setNotes('');
     setClient(null);
     setVoucher(null);
+    setGiftCard(null);
   };
 
   const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -271,9 +286,12 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
   const tip = profile.tipEnabled ? Math.max(round2(parseFloat(tipInput) || 0), 0) : 0;
   // Vale de tienda: paga como mucho su saldo y el total (si el ticket baja, baja con él).
   const voucherAmount = voucher ? voucherApplied(voucher.amount, voucher.balance, total) : 0;
-  const dueTotal = round2(total + tip - voucherAmount);
+  // Tarjeta regalo: igual que el vale, como mucho su saldo y el total (no se combinan, 0067).
+  const giftAmount = giftCard ? giftCardApplied(giftCard.amount, giftCard.balance, total) : 0;
+  const dueTotal = round2(total + tip - voucherAmount - giftAmount);
   const paidByVoucher = voucherAmount > 0 && dueTotal === 0;
-  const paymentMethod = paidByVoucher ? 'store_credit' : selectedPayment;
+  const paidByGift = giftAmount > 0 && dueTotal === 0;
+  const paymentMethod = paidByVoucher ? 'store_credit' : paidByGift ? 'gift_card' : selectedPayment;
   const isMixed = paymentMethod === 'mixed';
   const split = isMixed ? mixedSplit(dueTotal, cardPart) : null;
   // Con efectivo de por medio (todo o una parte): entregado y cambio, sobre la parte en efectivo.
@@ -284,7 +302,7 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
   const change = isCash ? cashChange(cashInput, cashDue) : null;
   const cashShortfall = change !== null && change < 0;
   const itemCount = cart.reduce((sum, i) => sum + i.quantity, 0);
-  const PayIcon = paidByVoucher ? Ticket : PAYMENT_ICONS[selectedPayment] ?? Banknote;
+  const PayIcon = paidByVoucher ? Ticket : paidByGift ? Gift : PAYMENT_ICONS[selectedPayment] ?? Banknote;
 
   const handleCheckout = async () => {
     if (cart.length === 0 || isCreating) return;
@@ -320,9 +338,32 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
       return { ...item, total: round2(item.total - disc) };
     });
 
+    // Tarjeta regalo: se descuenta en Shopify antes de guardar la venta. La clave hace que, si
+    // se repite el cobro (se cortó la conexión), no se descuente dos veces.
+    let charge: GiftCardCharge | null = null;
+    if (giftCard && giftAmount > 0 && activeBusiness?.id) {
+      giftKeyRef.current ??= newGiftCardKey();
+      try {
+        charge = await debitGiftCard(activeBusiness.id, { cardId: giftCard.id, amount: giftAmount, key: giftKeyRef.current });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'No se pudo descontar de la tarjeta regalo';
+        // Sin respuesta de Shopify se reintenta con la misma clave; con un error claro, con otra.
+        if (!/no ha respondido/i.test(message)) giftKeyRef.current = null;
+        toast.error(message);
+        return;
+      }
+    }
+    const restPayments = split
+      ? mixedPayments(split)
+      : dueTotal > 0 ? [{ method: selectedPayment, amount: dueTotal }] : [];
+    const payments = charge
+      ? [{ method: 'gift_card', amount: giftAmount, charge_id: charge.charge_id }, ...restPayments]
+      : split ? mixedPayments(split) : null;
+    const saleMethod = charge ? (dueTotal > 0 ? 'mixed' : 'gift_card') : method;
+
     let failure = '';
     const result = await createSale({
-      payment_method: method,
+      payment_method: saleMethod,
       client_id: client?.id ?? null,
       items: snapshot,
       notes: notes.trim() || undefined,
@@ -338,8 +379,20 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
       authorization_id: authorizationId,
       voucher_code: voucherAmount > 0 ? voucher?.code ?? null : null,
       voucher_amount: voucherAmount > 0 ? voucherAmount : null,
-      payments: split ? mixedPayments(split) : null,
+      payments,
     }, { onError: (m) => { failure = m; } });
+
+    if (!result && charge && activeBusiness?.id) {
+      // La venta no se guardó: se devuelve el saldo a la tarjeta. Si tampoco se puede, queda en
+      // «Cobros de tarjeta regalo sin venta» para un administrador.
+      try {
+        await voidGiftCardDebit(activeBusiness.id, charge.charge_id);
+        toast.info('No se cobró la venta: el saldo ha vuelto a la tarjeta regalo.');
+      } catch {
+        toast.error('La venta no se guardó y no se pudo devolver el saldo a la tarjeta regalo: avisa a un encargado.');
+      }
+      giftKeyRef.current = null;
+    }
 
     if (!result && seller && isSellerSessionError(failure)) {
       // La sesión ya no vale (caducada o cerrada en otro sitio): fuera de la lista;
@@ -354,7 +407,8 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
         subtotal,
         tax,
         taxRate,
-        total: dueTotal,
+        // La tarjeta regalo es una forma de pago (no rebaja el total, a diferencia del vale).
+        total: round2(dueTotal + giftAmount),
         paymentMethod: method,
         createdAt: new Date(),
         originalTotals: Object.fromEntries(cart.map((i) => [i.variant_id ?? i.product_id, i.total])),
@@ -366,7 +420,12 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
         saleId: result.id,
         clientName: client?.name ?? null,
         clientCanEmail: canEmailReceipt(client),
-        payments: split ? mixedPayments(split) : null,
+        payments: charge
+          ? [
+            { method: 'gift_card', amount: giftAmount, last: charge.last_characters, balanceLeft: charge.balance_after },
+            ...restPayments,
+          ]
+          : split ? mixedPayments(split) : null,
         voucherPaid: voucher && voucherAmount > 0
           ? { code: voucher.code, amount: voucherAmount, balanceLeft: round2(voucher.balance - voucherAmount) }
           : null,
@@ -375,6 +434,7 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
       if (change !== null && change > 0) {
         toast.success(`Cambio a devolver: ${change.toFixed(2)} €`);
       }
+      giftKeyRef.current = null;
       clearCart();
       setSelectedPayment(defaultPayment);
       refreshProducts();
@@ -840,7 +900,8 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
                 variant="outline"
                 size="sm"
                 className="mb-2 w-full"
-                disabled={total <= 0}
+                disabled={total <= 0 || !!giftCard}
+                title={giftCard ? 'No se puede usar un vale con una tarjeta regalo' : undefined}
                 onClick={() => setVoucherOpen(true)}
               >
                 <Ticket className="w-4 h-4 mr-1.5" />
@@ -848,12 +909,45 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
               </Button>
             )}
 
+            {giftCard && giftAmount > 0 ? (
+              <div className="mb-2 flex items-center justify-between rounded-lg bg-primary/10 px-3 py-2 text-sm">
+                <span className="flex items-center gap-1.5">
+                  <Gift className="w-4 h-4" />
+                  Tarjeta regalo {maskedGiftCard(giftCard.last)}
+                </span>
+                <span className="flex items-center gap-2">
+                  <span className="font-semibold">-{giftAmount.toFixed(2)} €</span>
+                  <button
+                    type="button"
+                    className="text-muted-foreground hover:text-destructive"
+                    aria-label="Quitar la tarjeta regalo"
+                    onClick={() => setGiftCard(null)}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </span>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mb-2 w-full"
+                disabled={total <= 0 || voucherAmount > 0}
+                title={voucherAmount > 0 ? 'No se puede usar una tarjeta regalo con un vale' : undefined}
+                onClick={() => setGiftOpen(true)}
+              >
+                <Gift className="w-4 h-4 mr-1.5" />
+                Tarjeta regalo
+              </Button>
+            )}
+
             <div className="flex justify-between text-xl font-bold">
-              <span>{voucherAmount > 0 ? 'Resto a pagar' : 'Total'}</span>
+              <span>{voucherAmount > 0 || giftAmount > 0 ? 'Resto a pagar' : 'Total'}</span>
               <span>{dueTotal.toFixed(2)} €</span>
             </div>
             {/* Método de pago: se elige antes de cobrar (no hace falta si el vale lo paga todo). */}
-            {!paidByVoucher && (
+            {!paidByVoucher && !paidByGift && (
             <div
               className="mt-3 grid gap-2"
               style={{ gridTemplateColumns: `repeat(${payOptions.length || 1}, minmax(0, 1fr))` }}
@@ -987,6 +1081,8 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
               ? 'Procesando...'
               : paidByVoucher
                 ? `Cobrar con vale · ${voucherAmount.toFixed(2)} €`
+                : paidByGift
+                  ? `Cobrar con tarjeta regalo · ${giftAmount.toFixed(2)} €`
                 : split && !split.problem
                   ? `Cobrar ${dueTotal.toFixed(2)} € · Tarjeta ${split.card.toFixed(2)} + Efectivo ${split.cash.toFixed(2)}`
                   : `Cobrar ${dueTotal.toFixed(2)} € · ${PAYMENT_LABELS[selectedPayment] ?? selectedPayment}`}
@@ -994,6 +1090,15 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
         </div>
       </div>
 
+      <GiftCardDialog
+        open={giftOpen}
+        onOpenChange={(o) => {
+          setGiftOpen(o);
+          if (!o) barcodeRef.current?.focus();
+        }}
+        total={total}
+        onApply={setGiftCard}
+      />
       <VoucherDialog
         open={voucherOpen}
         onOpenChange={(o) => {

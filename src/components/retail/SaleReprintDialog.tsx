@@ -31,13 +31,19 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
         return;
       }
       const row = data as unknown as StoredSaleRow & { seller_employee_id: string | null };
-      // Pago mixto (0065): sus formas de pago. Solo existen con la migración aplicada.
-      if (row.payment_method === 'mixed') {
+      // Pago mixto (0065) o tarjeta regalo (0067): sus formas de pago, con el final de la tarjeta.
+      if (row.payment_method === 'mixed' || row.payment_method === 'gift_card') {
         const { data: pays } = await supabase
           .from('sale_payments' as never)
-          .select('method, amount')
+          .select('method, amount, gift_card_charges!sale_payments_gift_card_charge_id_fkey(last_characters, balance_after)')
           .eq('sale_id', saleId);
-        row.payments = (pays ?? []) as unknown as StoredSaleRow['payments'];
+        type Pay = { method: string; amount: number; gift_card_charges: { last_characters: string | null; balance_after: number | null } | null };
+        row.payments = ((pays ?? []) as unknown as Pay[]).map((p) => ({
+          method: p.method,
+          amount: p.amount,
+          last: p.gift_card_charges?.last_characters ?? null,
+          balanceLeft: p.gift_card_charges?.balance_after ?? null,
+        }));
       }
       let cashier: string | null = null;
       if (row.seller_employee_id) {

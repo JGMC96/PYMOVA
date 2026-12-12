@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import {
-  Receipt, CreditCard, Banknote, Mail, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, UserRoundPen, X,
+  Receipt, CreditCard, Banknote, Gift, Mail, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, UserRoundPen, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
 import { normalizeTicketCode, pymovaTicketCode, stockagileTicketCode } from '@/lib/ticketCode';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { GiftCardPendingCard } from './GiftCardPendingCard';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -140,6 +141,8 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
         return <CreditCard className="w-4 h-4" />;
       case 'mixed':
         return <SplitSquareHorizontal className="w-4 h-4" />;
+      case 'gift_card':
+        return <Gift className="w-4 h-4" />;
       case 'cash':
       default:
         return <Banknote className="w-4 h-4" />;
@@ -157,7 +160,9 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
       case 'store_credit':
         return 'Vale';
       case 'mixed':
-        return 'Mixto (efectivo y tarjeta)';
+        return 'Mixto';
+      case 'gift_card':
+        return 'Tarjeta regalo';
       default:
         return method || 'N/A';
     }
@@ -183,6 +188,7 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
         </Button>
       </CardHeader>
       <CardContent>
+        {isAdmin && <GiftCardPendingCard />}
         <div className="mb-4 flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
           <ScanLine className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />

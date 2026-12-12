@@ -33,7 +33,7 @@ export interface TicketData {
   /** Parte pagada con vale de tienda y saldo que le queda. */
   voucherPaid?: { code: string; amount: number; balanceLeft: number } | null;
   /** Pago mixto (0065): tarjeta y efectivo con su importe. */
-  payments?: { method: string; amount: number }[] | null;
+  payments?: { method: string; amount: number; last?: string | null; balanceLeft?: number | null }[] | null;
 }
 
 interface SaleTicketDialogProps {
