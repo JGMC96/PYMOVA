@@ -716,6 +716,138 @@ export type Database = {
         }
         Relationships: []
       }
+      gift_card_charges: {
+        Row: {
+          amount: number
+          balance_after: number | null
+          business_id: string
+          created_at: string
+          created_by: string | null
+          currency: string | null
+          debit_id: string | null
+          employee_id: string | null
+          error: string | null
+          id: string
+          idempotency_key: string
+          kind: string
+          last_characters: string | null
+          return_id: string | null
+          sale_id: string | null
+          shopify_gift_card_id: string
+          shopify_transaction_id: string | null
+          status: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          balance_after?: number | null
+          business_id: string
+          created_at?: string
+          created_by?: string | null
+          currency?: string | null
+          debit_id?: string | null
+          employee_id?: string | null
+          error?: string | null
+          id?: string
+          idempotency_key: string
+          kind: string
+          last_characters?: string | null
+          return_id?: string | null
+          sale_id?: string | null
+          shopify_gift_card_id: string
+          shopify_transaction_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          balance_after?: number | null
+          business_id?: string
+          created_at?: string
+          created_by?: string | null
+          currency?: string | null
+          debit_id?: string | null
+          employee_id?: string | null
+          error?: string | null
+          id?: string
+          idempotency_key?: string
+          kind?: string
+          last_characters?: string | null
+          return_id?: string | null
+          sale_id?: string | null
+          shopify_gift_card_id?: string
+          shopify_transaction_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gift_card_charges_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "gift_card_charges_debit_id_fkey"
+            columns: ["debit_id"]
+            isOneToOne: false
+            referencedRelation: "gift_card_charges"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "gift_card_charges_return_id_fkey"
+            columns: ["return_id"]
+            isOneToOne: false
+            referencedRelation: "sale_returns"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "gift_card_charges_sale_id_fkey"
+            columns: ["sale_id"]
+            isOneToOne: false
+            referencedRelation: "sales"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      gift_card_lookups: {
+        Row: {
+          business_id: string
+          created_at: string
+          found: boolean
+          gift_card_id: string | null
+          id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          created_at?: string
+          found: boolean
+          gift_card_id?: string | null
+          id?: string
+          user_id: string
+        }
+        Update: {
+          business_id?: string
+          created_at?: string
+          found?: boolean
+          gift_card_id?: string | null
+          id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gift_card_lookups_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       hr_absences: {
         Row: {
           absence_type: Database["public"]["Enums"]["absence_type"]
@@ -2932,6 +3064,7 @@ export type Database = {
           cash_received: number | null
           change_given: number | null
           created_at: string
+          gift_card_charge_id: string | null
           id: string
           method: string
           sale_id: string
@@ -2943,6 +3076,7 @@ export type Database = {
           cash_received?: number | null
           change_given?: number | null
           created_at?: string
+          gift_card_charge_id?: string | null
           id?: string
           method: string
           sale_id: string
@@ -2953,6 +3087,7 @@ export type Database = {
           cash_received?: number | null
           change_given?: number | null
           created_at?: string
+          gift_card_charge_id?: string | null
           id?: string
           method?: string
           sale_id?: string
@@ -2963,6 +3098,13 @@ export type Database = {
             columns: ["business_id"]
             isOneToOne: false
             referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sale_payments_gift_card_charge_id_fkey"
+            columns: ["gift_card_charge_id"]
+            isOneToOne: false
+            referencedRelation: "gift_card_charges"
             referencedColumns: ["id"]
           },
           {
@@ -4873,6 +5015,18 @@ export type Database = {
           session_date: string
           status: Database["public"]["Enums"]["work_session_status"]
           worked_seconds: number
+        }[]
+      }
+      get_gift_card_pending: {
+        Args: { _business_id: string }
+        Returns: {
+          amount: number
+          created_at: string
+          error: string
+          id: string
+          kind: string
+          last_characters: string
+          reference: string
         }[]
       }
       get_hr_dashboard: {
