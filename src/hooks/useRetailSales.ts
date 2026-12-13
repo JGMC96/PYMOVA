@@ -70,7 +70,7 @@ export interface CreateSaleData {
   voucher_code?: string | null;
   voucher_amount?: number | null;
   /** Pago mixto (0065): efectivo y tarjeta con su importe. Solo se manda si hay reparto. */
-  payments?: { method: string; amount: number }[] | null;
+  payments?: { method: string; amount: number; charge_id?: string }[] | null;
 }
 
 

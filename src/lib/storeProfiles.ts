@@ -130,6 +130,7 @@ export const PAYMENT_LABELS: Record<string, string> = {
   transfer: 'Transferencia',
   store_credit: 'Vale',
   mixed: 'Mixto',
+  gift_card: 'Tarjeta regalo',
   other: 'Otro',
 };
 

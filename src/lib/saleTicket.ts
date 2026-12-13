@@ -18,8 +18,11 @@ export interface StoredSaleRow {
   voucher_amount: number | string | null;
   clients: { name: string | null } | null;
   store_vouchers: { code: string } | null;
-  /** Pago mixto (0065): de sale_payments; solo se piden si payment_method es 'mixed'. */
-  payments?: { method: string; amount: number | string }[] | null;
+  /**
+   * Formas de pago (sale_payments): solo se piden en un pago mixto (0065) o con tarjeta regalo
+   * (0067), que trae de su cobro los últimos caracteres y el saldo que quedó.
+   */
+  payments?: { method: string; amount: number | string; last?: string | null; balanceLeft?: number | string | null }[] | null;
   sale_items: {
     product_name: string;
     quantity: number | string;
@@ -100,6 +103,8 @@ export function stockagileTicketDoc(
 }
 
 /** Venta leída de la base de datos → ticket. */
+const PAY_ORDER = ['gift_card', 'card', 'cash'];
+
 export function saleTicketDoc(row: StoredSaleRow, taxRate: number, cashier: string | null): TicketDoc {
   const voucherAmount = Number(row.voucher_amount ?? 0);
   return {
@@ -122,8 +127,15 @@ export function saleTicketDoc(row: StoredSaleRow, taxRate: number, cashier: stri
         : null,
     payments: row.payments?.length
       ? [...row.payments]
-        .map((p) => ({ method: p.method, amount: Number(p.amount) }))
-        .sort((a, b) => (a.method === 'card' ? -1 : 0) - (b.method === 'card' ? -1 : 0))
+        .map((p) => ({
+          method: p.method,
+          amount: Number(p.amount),
+          ...(p.method === 'gift_card'
+            ? { last: p.last ?? null, balanceLeft: p.balanceLeft == null ? null : Number(p.balanceLeft) }
+            : {}),
+        }))
+        // Como en el TPV: la tarjeta regalo, la tarjeta y el efectivo, en ese orden.
+        .sort((a, b) => PAY_ORDER.indexOf(a.method) - PAY_ORDER.indexOf(b.method))
       : null,
     lines: row.sale_items.map((i) => {
       const quantity = Number(i.quantity);

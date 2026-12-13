@@ -81,8 +81,11 @@ export interface TicketDoc {
   originalNumber?: string | null;
   /** Cliente de la venta, si se eligió en el TPV. */
   clientName?: string | null;
-  /** Pago mixto (0065): cada forma de pago con su importe (sin el vale). */
-  payments?: { method: string; amount: number }[] | null;
+  /**
+   * Formas de pago con su importe (sin el vale): pago mixto (0065) y tarjeta regalo de Shopify
+   * (0067), que lleva sus últimos caracteres y el saldo que le queda. Nunca el código entero.
+   */
+  payments?: { method: string; amount: number; last?: string | null; balanceLeft?: number | null }[] | null;
   /** Venta: parte pagada con un vale de tienda (el resto, con paymentMethod). */
   voucherPaid?: { code: string; amount: number; balanceLeft?: number | null } | null;
   /** Abono: vale de tienda creado con lo devuelto. */
@@ -98,6 +101,7 @@ export const paymentLabels: Record<string, string> = {
   bizum: 'Bizum',
   store_credit: 'Vale',
   mixed: 'Mixto',
+  gift_card: 'Tarjeta regalo',
 };
 
 const esc = (s: string) =>
@@ -229,8 +233,16 @@ export function renderTicketBody(biz: TicketBusiness, doc: TicketDoc): string {
   ${totalSaved > 0 ? `<div class="row bold"><span>Has ahorrado</span><span>${eur(totalSaved)}</span></div>` : ''}
   ${doc.voucherPaid ? `<div class="row"><span>Vale ${esc(doc.voucherPaid.code)}</span><span>${eur(doc.voucherPaid.amount)}</span></div>` : ''}
   ${doc.voucherPaid && doc.voucherPaid.balanceLeft != null ? `<div class="row muted"><span>&nbsp;&nbsp;Saldo que queda</span><span>${eur(doc.voucherPaid.balanceLeft)}</span></div>` : ''}
-  ${doc.payments && doc.payments.length > 1
-    ? doc.payments.map((p) => `<div class="row"><span>${esc(paymentLabels[p.method] ?? p.method)}</span><span>${eur(p.amount)}</span></div>`).join('')
+  ${doc.payments && (doc.payments.length > 1 || doc.payments.some((p) => p.method === 'gift_card'))
+    ? doc.payments.map((p) => {
+      const label = p.method === 'gift_card'
+        ? `Tarjeta regalo${p.last ? ` ····${p.last.toUpperCase()}` : ''}`
+        : paymentLabels[p.method] ?? p.method;
+      const left = p.method === 'gift_card' && p.balanceLeft != null
+        ? `<div class="row muted"><span>&nbsp;&nbsp;Saldo que queda</span><span>${eur(p.balanceLeft)}</span></div>`
+        : '';
+      return `<div class="row"><span>${esc(label)}</span><span>${eur(p.amount)}</span></div>${left}`;
+    }).join('')
     : doc.paymentMethod && !(doc.voucherPaid && doc.paymentMethod === 'store_credit') ? `<div class="row"><span>${doc.kind === 'refund' ? 'Reembolso' : 'Pago'}</span><span>${esc(paymentLabels[doc.paymentMethod] ?? doc.paymentMethod)}</span></div>` : ''}
   ${doc.cashReceived != null ? `<div class="row"><span>Entregado</span><span>${eur(doc.cashReceived)}</span></div>` : ''}
   ${doc.change != null && doc.change > 0 ? `<div class="row"><span>Cambio</span><span>${eur(doc.change)}</span></div>` : ''}
