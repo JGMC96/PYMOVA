@@ -2,6 +2,7 @@
 // de la base de datos (nunca de lo que mande el navegador). Sin dependencias de Deno
 // para poder probarlo con Vitest.
 import { code128Runs } from './code128.ts'
+import { sellerFirstName } from './seller-name.ts'
 
 export interface SaleReceiptSource {
   sale: {
@@ -141,7 +142,8 @@ export function buildSaleReceipt(src: SaleReceiptSource): SaleReceiptProps {
     website: clean(s?.ticket_website),
     saleNumber: src.sale.sale_number,
     date,
-    cashier: clean(src.cashier),
+    // Al cliente, solo el nombre de pila de quien vende.
+    cashier: sellerFirstName(src.cashier),
     clientName: clean(src.clientName),
     lines: src.items.map((i) => {
       const quantity = num(i.quantity)

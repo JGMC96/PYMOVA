@@ -39,6 +39,12 @@ const fuente = (over: Partial<SaleReceiptSource> = {}): SaleReceiptSource => ({
 const n = (s: string | null) => (s ?? '').replace(/\s/g, ' ');
 
 describe('ticket por correo', () => {
+  it('solo saca el nombre de pila de quien vende', () => {
+    expect(buildSaleReceipt(fuente({ cashier: 'Ana García López' })).cashier).toBe('Ana');
+    expect(buildSaleReceipt(fuente({ cashier: 'María José Ruiz' })).cashier).toBe('María José');
+    expect(buildSaleReceipt(fuente({ cashier: null })).cashier).toBeNull();
+  });
+
   it('toma los datos del negocio, del ticket y de la venta', () => {
     const r = buildSaleReceipt(fuente());
     expect(r).toMatchObject({

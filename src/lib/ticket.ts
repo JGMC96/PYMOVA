@@ -3,6 +3,7 @@ import { round2, taxBreakdown } from './tax';
 import { code128Svg } from './barcode';
 import { promoSavings } from './promoPrice';
 import type { ClosingDoc } from './cierreCaja';
+import { sellerFirstName } from '../../supabase/functions/_shared/seller-name.ts';
 
 export type PaperWidth = '80' | '58';
 
@@ -194,6 +195,8 @@ export function renderTicketBody(biz: TicketBusiness, doc: TicketDoc): string {
   const title =
     doc.kind === 'refund' ? 'TICKET DE ABONO' : doc.kind === 'test' ? 'TICKET DE PRUEBA' : 'FACTURA SIMPLIFICADA';
   const date = ticketDate(doc.createdAt);
+  // Al cliente, solo el nombre de pila de quien vende.
+  const cashier = sellerFirstName(doc.cashier);
 
   const lines = doc.lines
     .map((l) => {
@@ -222,7 +225,7 @@ export function renderTicketBody(biz: TicketBusiness, doc: TicketDoc): string {
   <div class="row"><span>Fecha</span><span>${date}</span></div>
   ${doc.originalNumber ? `<div class="row"><span>Rectifica</span><span>${esc(doc.originalNumber)}</span></div>` : ''}
   ${doc.clientName ? `<div class="row"><span>Cliente</span><span>${esc(doc.clientName)}</span></div>` : ''}
-  ${doc.cashier ? `<div class="row"><span>Atendido por</span><span>${esc(doc.cashier)}</span></div>` : ''}
+  ${cashier ? `<div class="row"><span>Atendido por</span><span>${esc(cashier)}</span></div>` : ''}
   <hr/>
   ${lines}
   <hr/>
