@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Facturas y cobros blindados (0050): lectura solo de administradores, nada de borrar ni
-// editar a mano (tampoco el super admin), estado y cobros solo por RPC.
+// editar a mano (tampoco el super admin), estado y cobros solo por RPC. Desde la 0068 el número
+// se pone al emitir, emitir pide los datos fiscales y solo se anulan borradores.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asUser, createTestDb, createUser, RLS_DB_URL, type Sql, type TestDb } from './harness';
 
@@ -19,10 +20,22 @@ describe.skipIf(!RLS_DB_URL)('RLS · facturas y cobros blindados', () => {
   let negocio: string;
   let otroNegocio: string;
   let productoAjeno: string;
+  const clientes: Record<string, string> = {};
+
+  /** Datos fiscales del negocio y un cliente con los suyos (0068: sin ellos no se emite). */
+  const datosFiscales = async (business: string) => {
+    await sql`
+      UPDATE businesses SET legal_name = 'Tienda SL', tax_id = 'B12345674', fiscal_address = 'C/ Mayor 1',
+        fiscal_postal_code = '46001', fiscal_city = 'Valencia' WHERE id = ${business}`;
+    const [c] = await sql<{ id: string }[]>`
+      INSERT INTO clients (business_id, name, tax_id, address, postal_code, city)
+      VALUES (${business}, 'Cliente', '12345678Z', 'C/ Menor 2', '46002', 'Valencia') RETURNING id`;
+    clientes[business] = c.id;
+  };
 
   const facturar = async (user: string, items: Linea[], dueDate: string | null = null, business = negocio) => {
     const [f] = await asUser(sql, user, (tx) => tx<{ invoice_id: string; invoice_number: string }[]>`
-      SELECT * FROM public.create_invoice_with_items(_business_id => ${business}, _client_id => NULL,
+      SELECT * FROM public.create_invoice_with_items(_business_id => ${business}, _client_id => ${clientes[business]},
         _items => ${sql.json(items)}::jsonb, _due_date => ${dueDate}::date, _notes => NULL)`);
     return f.invoice_id;
   };
@@ -64,6 +77,8 @@ describe.skipIf(!RLS_DB_URL)('RLS · facturas y cobros blindados', () => {
     const [p] = await sql<{ id: string }[]>`
       INSERT INTO products (business_id, name, price) VALUES (${otroNegocio}, 'Ajeno', 10) RETURNING id`;
     productoAjeno = p.id;
+    await datosFiscales(negocio);
+    await datosFiscales(otroNegocio);
   }, 120_000);
 
   afterAll(async () => {
@@ -117,15 +132,18 @@ describe.skipIf(!RLS_DB_URL)('RLS · facturas y cobros blindados', () => {
     await expect(estado(admin, f, 'overdue')).rejects.toMatchObject(VALOR_INVALIDO);
 
     expect(await estado(admin, f, 'sent')).toBe('sent');
+    const [num] = await sql`SELECT invoice_number FROM invoices WHERE id = ${f}`;
+    expect(num.invoice_number).toMatch(/^FAC-\d{6}$/);
     await expect(estado(admin, f, 'draft')).rejects.toMatchObject(VALOR_INVALIDO);
-    expect(await estado(owner, f, 'cancelled')).toBe('cancelled');
-    await expect(estado(admin, f, 'sent')).rejects.toMatchObject(VALOR_INVALIDO);
+    // Emitida, ya no se anula (0068): se rectifica.
+    await expect(estado(owner, f, 'cancelled')).rejects.toMatchObject(VALOR_INVALIDO);
 
-    // Un borrador también se anula, y conserva su número.
+    // Un borrador sí se anula, y sin número.
     const b = await facturar(admin, linea);
     expect(await estado(admin, b, 'cancelled')).toBe('cancelled');
-    const [num] = await sql`SELECT invoice_number FROM invoices WHERE id = ${b}`;
-    expect(num.invoice_number).toMatch(/^FAC-\d{6}$/);
+    await expect(estado(admin, b, 'sent')).rejects.toMatchObject(VALOR_INVALIDO);
+    const [sinNum] = await sql`SELECT invoice_number FROM invoices WHERE id = ${b}`;
+    expect(sinNum.invoice_number).toBeNull();
 
     // Con la fecha de vencimiento pasada, al emitirla queda vencida.
     const v = await facturar(admin, linea, '2020-01-01');
@@ -136,13 +154,13 @@ describe.skipIf(!RLS_DB_URL)('RLS · facturas y cobros blindados', () => {
     await expect(estado(admin, ajena, 'sent')).rejects.toMatchObject(VALOR_INVALIDO);
   });
 
-  it('no se anula una factura con cobros', async () => {
+  it('una factura emitida no se anula, tenga o no cobros', async () => {
     const f = await facturar(admin, linea);
     await estado(admin, f, 'sent');
     const cobro = await cobrar(admin, f, 30);
     await expect(estado(admin, f, 'cancelled')).rejects.toMatchObject(VALOR_INVALIDO);
     await anularCobro(admin, cobro);
-    expect(await estado(admin, f, 'cancelled')).toBe('cancelled');
+    await expect(estado(admin, f, 'cancelled')).rejects.toMatchObject(VALOR_INVALIDO);
   });
 
   it('cobros: no se cobra de más, el último la deja pagada y anularlo la reabre', async () => {
@@ -198,8 +216,9 @@ describe.skipIf(!RLS_DB_URL)('RLS · facturas y cobros blindados', () => {
 
   it('borrar el negocio sigue borrando sus facturas, líneas y cobros', async () => {
     const [b] = await asUser(sql, owner, (tx) => tx<{ id: string }[]>`SELECT public.create_business('Para borrar', null) AS id`);
+    await datosFiscales(b.id);
     const [f] = await asUser(sql, owner, (tx) => tx<{ invoice_id: string }[]>`
-      SELECT * FROM public.create_invoice_with_items(_business_id => ${b.id}, _client_id => NULL,
+      SELECT * FROM public.create_invoice_with_items(_business_id => ${b.id}, _client_id => ${clientes[b.id]},
         _items => ${sql.json(linea)}::jsonb, _due_date => NULL, _notes => NULL)`);
     await asUser(sql, owner, (tx) => tx`SELECT public.set_invoice_status(${b.id}, ${f.invoice_id}, 'sent')`);
     await asUser(sql, owner, (tx) => tx`SELECT public.create_payment_and_recalc_invoice(${b.id}, ${f.invoice_id}, 10)`);

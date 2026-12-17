@@ -47,7 +47,13 @@ describe.skipIf(!RLS_DB_URL)('RLS · rol personal y permisos de catálogo', () =
       INSERT INTO products (business_id, name, price, cost_price, stock_quantity, track_inventory)
       VALUES (${negocio}, 'Zueco', 100, 40, 5, true) RETURNING id`;
     producto = p.id;
-    const [c] = await sql<{ id: string }[]>`INSERT INTO clients (business_id, name) VALUES (${negocio}, 'Clienta') RETURNING id`;
+    // Con datos fiscales del negocio y de la clienta: sin ellos no se emite (0068).
+    await sql`
+      UPDATE businesses SET legal_name = 'Tienda SL', tax_id = 'B12345674', fiscal_address = 'C/ Mayor 1',
+        fiscal_postal_code = '46001', fiscal_city = 'Valencia' WHERE id = ${negocio}`;
+    const [c] = await sql<{ id: string }[]>`
+      INSERT INTO clients (business_id, name, tax_id, address, postal_code, city)
+      VALUES (${negocio}, 'Clienta', '12345678Z', 'C/ Menor 2', '46002', 'Valencia') RETURNING id`;
     cliente = c.id;
     const items = [{ description: 'Arreglo', quantity: 1, unit_price: 50 }];
     const [f] = await asUser(sql, owner, (tx) => tx<{ invoice_id: string }[]>`
