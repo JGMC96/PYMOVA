@@ -314,6 +314,15 @@ export interface Client {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  /** Datos fiscales (0068). */
+  client_type?: string;
+  tax_id?: string | null;
+  legal_name?: string | null;
+  address?: string | null;
+  postal_code?: string | null;
+  city?: string | null;
+  province?: string | null;
+  country?: string;
 }
 
 export interface Product {
@@ -335,8 +344,13 @@ export interface Invoice {
   id: string;
   business_id: string;
   client_id: string | null;
-  invoice_number: string;
+  /** Null en los borradores: el número se pone al emitir (0068). */
+  invoice_number: string | null;
   status: InvoiceStatus;
+  /** 0068: ordinaria, canje de un ticket o rectificativa. */
+  invoice_kind?: string;
+  issue_date?: string | null;
+  source_sale_id?: string | null;
   subtotal: number;
   tax: number;
   total: number;

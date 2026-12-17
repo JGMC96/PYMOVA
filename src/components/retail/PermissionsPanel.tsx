@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useSalesAccess } from '@/hooks/useSalesAccess';
+import { useInvoiceTicketAccess } from '@/hooks/useInvoiceTicket';
 import { useSellers, type PermissionFlags } from '@/hooks/useSellers';
 import type { PosPermission } from '@/lib/sellerSession';
 
@@ -32,7 +33,8 @@ const toDraft = (p: PosPermission): Draft => ({
 /**
  * Permisos por persona (solo el propietario). En el TPV: descuento máximo, devoluciones y
  * cierre de caja (0030). En la gestión, para quien entra con su cuenta: productos y
- * precios, ver costes y ajustar stock (0031), y «Ver ventas» en Informes (0064).
+ * precios, ver costes y ajustar stock (0031), «Ver ventas» en Informes (0064) y «Facturar
+ * tickets» desde el historial del TPV (0068).
  */
 export function PermissionsPanel() {
   const { permissions, isSaving, savePermissions } = useSellers();
@@ -40,6 +42,8 @@ export function PermissionsPanel() {
   const sales = useSalesAccess(true);
   // «Ver ventas» se guarda aparte (otra RPC): aquí, lo cambiado y aún sin guardar.
   const [salesDrafts, setSalesDrafts] = useState<Record<string, boolean>>({});
+  const invoicing = useInvoiceTicketAccess(true);
+  const [invoiceDrafts, setInvoiceDrafts] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setDrafts(Object.fromEntries(permissions.map((p) => [p.employee_id, toDraft(p)])));
@@ -57,8 +61,9 @@ export function PermissionsPanel() {
           devolución o cerrar la caja), se pide el PIN de alguien que sí lo tenga y queda registrado quién lo autorizó;
           quien no puede cerrar caja la cuenta a ciegas. «Cerrar caja» también permite apuntar gastos, entradas y retiradas de caja. En la gestión: «Productos y precios», «Ver costes» y «Ajustar
           stock» se aplican a quien entra con su propia cuenta. «Ver ventas» abre Informes (ventas de tienda y online)
-          a quien entra con su propia cuenta; no se lo des a la cuenta compartida del TPV. Solo el propietario cambia
-          los permisos.
+          a quien entra con su propia cuenta; no se lo des a la cuenta compartida del TPV. «Facturar tickets» deja
+          hacer la factura de un ticket desde el historial del TPV (sin ver la lista de facturas ni los cobros); los
+          administradores pueden siempre. Solo el propietario cambia los permisos.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -77,6 +82,7 @@ export function PermissionsPanel() {
                     </TableHead>
                   ))}
                   <TableHead className="text-center">Ver ventas</TableHead>
+                  <TableHead className="text-center">Facturar tickets</TableHead>
                   <TableHead className="text-right" />
                 </TableRow>
               </TableHeader>
@@ -91,7 +97,10 @@ export function PermissionsPanel() {
                   const seesSales = sales.allowed?.includes(p.employee_id) ?? false;
                   const salesDraft = salesDrafts[p.employee_id] ?? seesSales;
                   const salesChanged = salesDraft !== seesSales;
-                  const changed = validMax && (permsChanged || salesChanged);
+                  const invoices = invoicing.allowed?.includes(p.employee_id) ?? false;
+                  const invoiceDraft = invoiceDrafts[p.employee_id] ?? invoices;
+                  const invoiceChanged = invoiceDraft !== invoices;
+                  const changed = validMax && (permsChanged || salesChanged || invoiceChanged);
                   const save = async () => {
                     if (permsChanged) {
                       const { max: _max, ...flags } = d;
@@ -101,6 +110,10 @@ export function PermissionsPanel() {
                       // El aviso de error ya lo muestra el hook.
                       await sales.setAccess(p.employee_id, salesDraft).catch(() => undefined);
                       setSalesDrafts(({ [p.employee_id]: _done, ...rest }) => rest);
+                    }
+                    if (invoiceChanged) {
+                      await invoicing.setAccess(p.employee_id, invoiceDraft).catch(() => undefined);
+                      setInvoiceDrafts(({ [p.employee_id]: _done, ...rest }) => rest);
                     }
                   };
                   const set = (patch: Partial<Draft>) =>
@@ -119,7 +132,7 @@ export function PermissionsPanel() {
                         )}
                       </TableCell>
                       {p.is_owner ? (
-                        <TableCell colSpan={FLAGS.length + 3} className="text-sm text-muted-foreground">
+                        <TableCell colSpan={FLAGS.length + 4} className="text-sm text-muted-foreground">
                           Todo, siempre: los permisos de un propietario no se pueden cambiar.
                         </TableCell>
                       ) : (
@@ -160,11 +173,19 @@ export function PermissionsPanel() {
                               <span className="block text-xs text-muted-foreground">Necesita su cuenta</span>
                             )}
                           </TableCell>
+                          <TableCell className="text-center">
+                            <Switch
+                              checked={invoiceDraft}
+                              disabled={!invoicing.allowed}
+                              onCheckedChange={(v) => setInvoiceDrafts((all) => ({ ...all, [p.employee_id]: v }))}
+                              aria-label={`Facturar tickets de ${p.name}`}
+                            />
+                          </TableCell>
                           <TableCell className="text-right">
                             <Button
                               size="sm"
                               variant={changed ? 'default' : 'outline'}
-                              disabled={!changed || isSaving || sales.isSaving}
+                              disabled={!changed || isSaving || sales.isSaving || invoicing.isSaving}
                               onClick={() => void save()}
                             >
                               Guardar

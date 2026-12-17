@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import {
-  Receipt, CreditCard, Banknote, Gift, Mail, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, UserRoundPen, X,
+  Receipt, CreditCard, Banknote, FileText, Gift, Mail, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, UserRoundPen, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
@@ -32,6 +32,12 @@ import { ReassignSellerDialog } from './ReassignSellerDialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useSellerSession } from '@/contexts/SellerSessionContext';
 import { useRoleAccess } from '@/hooks/useRoleAccess';
+import { useQueryClient } from '@tanstack/react-query';
+import { useBusiness } from '@/contexts/BusinessContext';
+import { fetchInvoiceDocument, useSaleInvoices } from '@/hooks/useInvoiceTicket';
+import { InvoiceFromSaleDialog, type SaleToInvoice } from '@/components/invoices/InvoiceFromSaleDialog';
+import { printInvoice } from '@/lib/invoiceDoc';
+import { isSellerSessionError } from '@/lib/sellerSession';
 
 const ALL_SELLERS = '__all__';
 const NO_SELLER = '__none__';
@@ -53,7 +59,10 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
     setQueryState(q);
     onQueryChange?.(q);
   };
-  const { employees } = useSellerSession();
+  const sellerSession = useSellerSession();
+  const { employees } = sellerSession;
+  const { activeBusinessId } = useBusiness();
+  const queryClient = useQueryClient();
   const { isAdmin } = useRoleAccess('admin');
   const [sellerFilter, setSellerFilter] = useState(ALL_SELLERS);
   const [reassign, setReassign] = useState<{ id: string; number: string; sellerEmployeeId: string | null } | null>(null);
@@ -123,6 +132,26 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
   const [selectedSale, setSelectedSale] = useState<{ id: string; number: string } | null>(null);
   // Ticket de abono abierto: recién registrado (se imprime solo) o reimpresión desde la lista.
   const [refundTicket, setRefundTicket] = useState<{ id: string; justCreated: boolean } | null>(null);
+
+  // Facturas de canje (0068): la venta facturada enseña su número y ya no se devuelve aquí.
+  const [toInvoice, setToInvoice] = useState<SaleToInvoice | null>(null);
+  const saleInvoices = useSaleInvoices(visibleSales.map((s) => s.id)).data;
+  const reprintInvoice = async (invoiceId: string) => {
+    if (!activeBusinessId) return;
+    let sessionId: string | null = null;
+    if (!isAdmin) {
+      const pick = await sellerSession.chooseSeller('reimprimir la factura');
+      if (pick.cancelled) return;
+      sessionId = pick.seller?.sessionId ?? null;
+    }
+    try {
+      printInvoice(await fetchInvoiceDocument(activeBusinessId, invoiceId, sessionId), { copy: true });
+    } catch (e) {
+      const message = (e as { message?: string }).message ?? 'No se ha podido leer la factura';
+      if (sessionId && isSellerSessionError(message)) sellerSession.dropSession(sessionId);
+      toast.error(message);
+    }
+  };
 
   const loadReturns = useCallback(() => {
     fetchReturns().then(setReturns);
@@ -275,6 +304,8 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
             <TableBody>
               {visibleSales.map((sale) => {
                 const refunded = returnedTotal(sale.id);
+                const invoice = saleInvoices?.get(sale.id);
+                const fullyRefunded = refunded >= Number(sale.total) - 0.005;
                 return (
                   <TableRow key={sale.id}>
                     <TableCell className="font-medium">
@@ -303,6 +334,18 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
                                 ))}
                             </DropdownMenuContent>
                           </DropdownMenu>
+                        )}
+                        {invoice && (
+                          <button
+                            type="button"
+                            onClick={() => void reprintInvoice(invoice.invoice_id)}
+                            aria-label={`Reimprimir la factura ${invoice.invoice_number}`}
+                            title="Reimprimir la factura (copia)"
+                          >
+                            <Badge variant="secondary" className="cursor-pointer text-xs">
+                              Facturada {invoice.invoice_number}
+                            </Badge>
+                          </button>
                         )}
                       </div>
                     </TableCell>
@@ -355,9 +398,33 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
                         >
                           <Mail className="w-4 h-4" />
                         </Button>
+                        {!invoice && !fullyRefunded && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() =>
+                              setToInvoice({
+                                id: sale.id,
+                                number: sale.sale_number,
+                                clientId: sale.client_id ?? null,
+                                amount: Math.max(0, Number(sale.total) - refunded),
+                              })
+                            }
+                            aria-label="Hacer factura de este ticket"
+                            title="Hacer factura de este ticket"
+                          >
+                            <FileText className="w-4 h-4" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="sm"
+                          disabled={!!invoice}
+                          title={
+                            invoice
+                              ? `Tiene la factura ${invoice.invoice_number}: la devolución necesita una factura rectificativa, que aún no se puede hacer desde PYMOVA`
+                              : undefined
+                          }
                           onClick={() => setSelectedSale({ id: sale.id, number: sale.sale_number })}
                         >
                           <RotateCcw className="w-4 h-4 mr-2" />
@@ -392,6 +459,14 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
       />
       <SendReceiptDialog sale={emailFor} onClose={() => setEmailFor(null)} onClientChanged={() => refreshSales()} />
       <SaleReprintDialog saleId={reprintId} onClose={closeReprint} />
+      <InvoiceFromSaleDialog
+        sale={toInvoice}
+        onClose={() => setToInvoice(null)}
+        onIssued={() => {
+          void queryClient.invalidateQueries({ queryKey: ['sale-invoices'] });
+          refreshSales();
+        }}
+      />
       <RefundTicketDialog
         returnId={refundTicket?.id ?? null}
         justCreated={refundTicket?.justCreated}
