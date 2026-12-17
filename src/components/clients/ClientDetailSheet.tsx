@@ -40,6 +40,27 @@ export function ClientDetailSheet({ client, onClose }: { client: ClientCard | nu
   const [history, setHistory] = useState<ClientHistory | null>(null);
   const [reprintId, setReprintId] = useState<string | null>(null);
   const closeReprint = useCallback(() => setReprintId(null), []);
+  const [fiscal, setFiscal] = useState<string | null>(null);
+
+  // Datos fiscales (0068), en una línea.
+  useEffect(() => {
+    setFiscal(null);
+    if (!client) return;
+    let cancelled = false;
+    void supabase
+      .from('clients')
+      .select('tax_id, legal_name, address, postal_code, city')
+      .eq('id', client.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled || !data?.tax_id) return;
+        const place = [data.postal_code, data.city].filter(Boolean).join(' ');
+        setFiscal([data.legal_name, `NIF ${data.tax_id}`, data.address, place].filter(Boolean).join(' · '));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
 
   useEffect(() => {
     setHistory(null);
@@ -77,6 +98,7 @@ export function ClientDetailSheet({ client, onClose }: { client: ClientCard | nu
               {client?.phone && (
                 <span className="flex items-center gap-1"><Phone className="h-3.5 w-3.5" />{client.phone}</span>
               )}
+              {fiscal && <span className="w-full text-xs">{fiscal}</span>}
             </div>
           </SheetDescription>
         </SheetHeader>

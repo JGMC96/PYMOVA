@@ -135,12 +135,23 @@ describe.skipIf(!RLS_DB_URL)('RLS · invitaciones como owner y numeración corre
       asUser(sql, A.owner, (tx) => tx`INSERT INTO invoices (business_id, invoice_number) VALUES (${A.id}, 'T-000099')`),
     ).rejects.toMatchObject(PERMISO_DENEGADO);
 
+    // Desde la 0068 el número se pone al emitir (con los datos fiscales), no en el borrador.
+    await sql`
+      UPDATE businesses SET legal_name = 'A SL', tax_id = 'B12345674', fiscal_address = 'C/ Mayor 1',
+        fiscal_postal_code = '46001', fiscal_city = 'Valencia' WHERE id = ${A.id}`;
+    const [cli] = await sql<{ id: string }[]>`
+      INSERT INTO clients (business_id, name, tax_id, address, postal_code, city)
+      VALUES (${A.id}, 'Cliente', '12345678Z', 'C/ Menor 2', '46002', 'Valencia') RETURNING id`;
     const items = [{ description: 'Servicio', quantity: 1, unit_price: 100 }];
-    const [f1] = await asUser(sql, A.owner, (tx) => tx<{ invoice_number: string }[]>`
-      SELECT * FROM public.create_invoice_with_items(_business_id => ${A.id}, _client_id => NULL, _items => ${sql.json(items)}::jsonb, _due_date => NULL, _notes => NULL)`);
-    const [f2] = await asUser(sql, A.owner, (tx) => tx<{ invoice_number: string }[]>`
-      SELECT * FROM public.create_invoice_with_items(_business_id => ${A.id}, _client_id => NULL, _items => ${sql.json(items)}::jsonb, _due_date => NULL, _notes => NULL)`);
-    expect([f1.invoice_number, f2.invoice_number]).toEqual(['T-000001', 'T-000002']);
+    const emitir = async () => {
+      const [f] = await asUser(sql, A.owner, (tx) => tx<{ invoice_id: string; invoice_number: string | null }[]>`
+        SELECT * FROM public.create_invoice_with_items(_business_id => ${A.id}, _client_id => ${cli.id}, _items => ${sql.json(items)}::jsonb, _due_date => NULL, _notes => NULL)`);
+      expect(f.invoice_number).toBeNull();
+      await asUser(sql, A.owner, (tx) => tx`SELECT public.set_invoice_status(${A.id}, ${f.invoice_id}, 'sent')`);
+      const [n] = await sql<{ invoice_number: string }[]>`SELECT invoice_number FROM invoices WHERE id = ${f.invoice_id}`;
+      return n.invoice_number;
+    };
+    expect([await emitir(), await emitir()]).toEqual(['T-000001', 'T-000002']);
   });
 
   it('A7: el índice único rechaza un número de venta repetido', async () => {
