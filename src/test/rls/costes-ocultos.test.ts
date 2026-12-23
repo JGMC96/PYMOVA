@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { asAnon, asUser, createTestDb, createUser, RLS_DB_URL, type Sql, type TestDb } from './harness';
+import { asAnon, asUser, createTestDb, createUser, openRegister, RLS_DB_URL, type Sql, type TestDb } from './harness';
 
 const PERMISO_DENEGADO = { code: '42501' };
 const IVA = 21;
@@ -58,6 +58,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · costes ocultos en el servidor', () => {
     negocio = b.id;
     const [o] = await asUser(sql, ajeno, (tx) => tx<{ id: string }[]>`SELECT public.create_business('Otra', null) AS id`);
     otroNegocio = o.id;
+    await openRegister(sql, negocio);
     await sql`
       INSERT INTO business_members (business_id, user_id, role, is_active)
       VALUES (${negocio}, ${admin}, 'admin', true), (${negocio}, ${staff}, 'staff', true), (${negocio}, ${encargada}, 'staff', true)`;

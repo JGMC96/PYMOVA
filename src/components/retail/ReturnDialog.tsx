@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RotateCcw, Loader2 } from 'lucide-react';
+import { RotateCcw, Loader2, Lock } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -26,7 +26,9 @@ import { useCashRegister } from '@/hooks/useCashRegister';
 import { useStoreProfile } from '@/hooks/useStoreProfile';
 import { REFUND_LABELS, refundMethods } from '@/lib/storeProfiles';
 import { supabase } from '@/integrations/supabase/client';
-import { largestPaymentMethod } from '@/lib/cobro';
+import { largestPaymentMethod, refundNeedsRegister, refundRegisterClosedMessage } from '@/lib/cobro';
+import { suggestedOpening } from '@/lib/cierreCaja';
+import { OpenRegisterDialog } from './OpenRegisterDialog';
 import { useBusiness } from '@/contexts/BusinessContext';
 import { creditGiftCardReturn } from '@/hooks/useGiftCards';
 import { toast } from 'sonner';
@@ -53,7 +55,11 @@ interface ReturnDialogProps {
 export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onCompleted, onReturned }: ReturnDialogProps) {
   const { fetchSaleDetail, createReturn, isLoading, isSubmitting } = useSaleReturns();
   const { chooseSeller, dropSession, can, authorize } = useSellerSession();
-  const { openSession } = useCashRegister();
+  const {
+    openSession, history: registerHistory, isWorking: registerWorking, openRegister, refresh: refreshRegister,
+  } = useCashRegister();
+  /** 0069: sin caja abierta no se devuelve en efectivo, a tarjeta ni a la tarjeta regalo; se ofrece abrirla. */
+  const [openAsk, setOpenAsk] = useState(false);
   const [lines, setLines] = useState<SaleDetailLine[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [reason, setReason] = useState('');
@@ -98,10 +104,19 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
   const totalRefund = round2(
     lines.reduce((sum, line) => sum + lineRefund(line, quantities[line.sale_item_id] || 0), 0),
   );
-  const cashWithoutRegister = refundMethod === 'cash' && !openSession;
+  const registerClosed = refundNeedsRegister(refundMethod) && !openSession;
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (opts: { registerReady?: boolean } = {}) => {
     if (!saleId) return;
+    // Antes de pedir el PIN: si hace falta caja y no consta abierta, se comprueba de nuevo
+    // (puede haberse abierto en otro equipo) y, si sigue cerrada, se ofrece abrirla.
+    if (refundNeedsRegister(refundMethod) && !openSession && !opts.registerReady) {
+      const current = await refreshRegister();
+      if (!current) {
+        setOpenAsk(true);
+        return;
+      }
+    }
     const items = lines
       .map((line) => ({ sale_item_id: line.sale_item_id, quantity: quantities[line.sale_item_id] || 0 }))
       .filter((i) => i.quantity > 0);
@@ -121,6 +136,8 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
       authorizationId,
     });
     if (!result && pick.seller) dropSession(pick.seller.sessionId);
+    // Si la caja se cerró en otro equipo, el servidor la rechaza: se recarga y se ofrece abrirla.
+    if (!result && refundNeedsRegister(refundMethod) && !(await refreshRegister())) setOpenAsk(true);
     if (result && refundMethod === 'gift_card' && activeBusiness?.id) {
       // El saldo vuelve a la misma tarjeta en Shopify. Si falla, queda pendiente para reintentar.
       try {
@@ -137,7 +154,20 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
     }
   };
 
+  /** Abre la caja (con el PIN de quien abre) y sigue con la devolución, sin perder lo seleccionado. */
+  const openRegisterAndReturn = async (amount: number) => {
+    const pick = await chooseSeller('la apertura de caja');
+    if (pick.cancelled) return;
+    const ok = await openRegister(amount, { sellerSessionId: pick.seller?.sessionId ?? null, okIfAlreadyOpen: true });
+    if (!ok) {
+      if (pick.seller) dropSession(pick.seller.sessionId);
+      return;
+    }
+    if (totalRefund > 0) await handleSubmit({ registerReady: true });
+  };
+
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
@@ -237,10 +267,19 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
               <span className="text-sm text-muted-foreground">Total a reembolsar</span>
               <span className="text-lg font-semibold">{totalRefund.toFixed(2)} €</span>
             </div>
-            {cashWithoutRegister && (
-              <p className="text-sm text-destructive">
-                Abre la caja para devolver en efectivo, o elige otro método de reembolso.
-              </p>
+            {registerClosed && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400"
+              >
+                <span className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  La caja está cerrada. {refundRegisterClosedMessage(refundMethod)} Con un vale de tienda no hace falta.
+                </span>
+                <Button size="sm" variant="outline" className="h-8" onClick={() => setOpenAsk(true)}>
+                  Abrir caja
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -249,12 +288,22 @@ export function ReturnDialog({ open, onOpenChange, saleId, saleNumber, onComplet
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancelar
           </Button>
-          <Button onClick={handleSubmit} disabled={isSubmitting || totalRefund <= 0 || cashWithoutRegister}>
+          <Button onClick={() => void handleSubmit()} disabled={isSubmitting || totalRefund <= 0}>
             {isSubmitting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
             Registrar devolución
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <OpenRegisterDialog
+      open={openAsk}
+      onOpenChange={setOpenAsk}
+      lastKeep={suggestedOpening(registerHistory[0])}
+      isWorking={registerWorking}
+      description={`${refundRegisterClosedMessage(refundMethod)} La devolución sigue donde estaba.`}
+      confirmLabel={totalRefund > 0 ? 'Abrir caja y devolver' : 'Abrir caja'}
+      onConfirm={(amount) => void openRegisterAndReturn(amount)}
+    />
+    </>
   );
 }

@@ -2,7 +2,7 @@
 // Facturas, Parte 1 (0068): datos fiscales, factura emitida que no cambia, permiso «Facturar
 // tickets» y factura desde un ticket del TPV (canje de la factura simplificada).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { asAnon, asUser, createTestDb, createUser, RLS_DB_URL, type Sql, type TestDb } from './harness';
+import { asAnon, asUser, createTestDb, createUser, openRegister, RLS_DB_URL, type Sql, type TestDb } from './harness';
 
 const PERMISO_DENEGADO = { code: '42501' };
 const NO_VALIDO = { code: '22023' };
@@ -87,6 +87,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · facturas desde un ticket', () => {
     producto = p.id;
     const [a] = await asUser(sql, owner, (tx) => tx<{ id: string }[]>`SELECT public.upsert_pos_employee(${negocio}, null, 'Ana') AS id`);
     ana = a.id;
+    await openRegister(sql, negocio);
   }, 120_000);
 
   afterAll(async () => {
@@ -328,6 +329,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · facturas desde un ticket', () => {
     await sql`
       UPDATE businesses SET legal_name = 'Borrar SL', tax_id = 'B12345674', fiscal_address = 'C/ A 1',
         fiscal_postal_code = '46001', fiscal_city = 'Valencia' WHERE id = ${b.id}`;
+    await openRegister(sql, b.id);
     const items = [{ product_id: null, variant_id: null, product_name: 'Varios', quantity: 1, unit_price: 10, total: 10, custom: true }];
     const [v] = await asUser(sql, owner, (tx) => tx<{ sale_id: string }[]>`
       SELECT * FROM public.create_sale_with_items(_business_id => ${b.id}, _items => ${sql.json(items as never)}::jsonb,
