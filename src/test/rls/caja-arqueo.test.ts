@@ -139,20 +139,18 @@ describe.skipIf(!RLS_DB_URL)('RLS · caja y arqueo (M2)', () => {
     ).rejects.toMatchObject(PERMISO_DENEGADO);
   });
 
-  it('efectivo solo con caja abierta; la tarjeta no la necesita y la venta se asocia sola a la caja', async () => {
+  it('sin caja abierta no se vende, ni en efectivo ni con tarjeta (0069); con caja, la venta se asocia sola a ella', async () => {
     const n = await nuevoNegocio(sql, 'sincaja');
     const p = await n.producto(20);
 
-    await expect(vender(sql, n.staff, n.id, { producto: p, precio: 20 })).rejects.toThrow(/abre la caja/i);
-    const [conTarjeta] = await vender(sql, n.staff, n.id, { producto: p, precio: 20, metodo: 'card' });
-    const [t] = await sql`SELECT register_session_id FROM sales WHERE id = ${conTarjeta.sale_id}`;
-    expect(t.register_session_id).toBeNull();
-    await expect(devolver(sql, n.staff, n.id, conTarjeta.sale_id, 'cash')).rejects.toThrow(/abre la caja/i);
+    await expect(vender(sql, n.staff, n.id, { producto: p, precio: 20 })).rejects.toThrow(/la caja está cerrada/i);
+    await expect(vender(sql, n.staff, n.id, { producto: p, precio: 20, metodo: 'card' })).rejects.toThrow(/la caja está cerrada/i);
 
     const [caja] = await abrir(sql, n.staff, n.id, 0);
+    const [conTarjeta] = await vender(sql, n.staff, n.id, { producto: p, precio: 20, metodo: 'card' });
     const [enEfectivo] = await vender(sql, n.staff, n.id, { producto: p, precio: 20 });
-    const [e] = await sql`SELECT register_session_id FROM sales WHERE id = ${enEfectivo.sale_id}`;
-    expect(e.register_session_id).toBe(caja.id);
+    const ventas = await sql`SELECT register_session_id FROM sales WHERE id IN ${sql([conTarjeta.sale_id, enEfectivo.sale_id])}`;
+    expect(ventas.map((v) => v.register_session_id)).toEqual([caja.id, caja.id]);
 
     const [dev] = await devolver(sql, n.staff, n.id, conTarjeta.sale_id, 'cash');
     const [d] = await sql`SELECT register_session_id FROM sale_returns WHERE id = ${dev.return_id}`;

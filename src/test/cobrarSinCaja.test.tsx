@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { isRegisterClosedError, salesOutsideRegisterWarning } from '@/lib/cobro';
+import {
+  isRegisterClosedError, refundNeedsRegister, refundRegisterClosedMessage, salesOutsideRegisterWarning,
+} from '@/lib/cobro';
 import { OpenRegisterDialog } from '@/components/retail/OpenRegisterDialog';
 
 describe('no cobrar con la caja cerrada', () => {
@@ -8,6 +10,9 @@ describe('no cobrar con la caja cerrada', () => {
     expect(isRegisterClosedError('La caja está cerrada')).toBe(true);
     expect(isRegisterClosedError('Abre la caja para cobrar en efectivo')).toBe(true);
     expect(isRegisterClosedError('Abre la caja para cobrar')).toBe(true);
+    // Mensajes de la 0069 (ventas y devoluciones).
+    expect(isRegisterClosedError('La caja está cerrada: ábrela para cobrar')).toBe(true);
+    expect(isRegisterClosedError('La caja está cerrada: ábrela para devolver a tarjeta')).toBe(true);
     expect(isRegisterClosedError('Stock insuficiente')).toBe(false);
     expect(isRegisterClosedError(null)).toBe(false);
   });
@@ -24,6 +29,15 @@ describe('no cobrar con la caja cerrada', () => {
     expect(salesOutsideRegisterWarning([{ total: 105 }, { total: 129 }], { showAmount: false })).toBe(
       'Hay 2 ventas de hoy fuera de la caja. No entran en este cierre: las tienes en el Historial.',
     );
+  });
+});
+
+describe('devoluciones con la caja cerrada (0069)', () => {
+  it('efectivo, tarjeta y tarjeta regalo necesitan caja; el vale de tienda y la transferencia, no', () => {
+    expect(['cash', 'card', 'gift_card'].map(refundNeedsRegister)).toEqual([true, true, true]);
+    expect(['store_credit', 'transfer', null, ''].map(refundNeedsRegister)).toEqual([false, false, false, false]);
+    expect(refundRegisterClosedMessage('card')).toBe('Para devolver a tarjeta hay que abrir la caja.');
+    expect(refundRegisterClosedMessage('gift_card')).toBe('Para devolver a la tarjeta regalo hay que abrir la caja.');
   });
 });
 
@@ -60,6 +74,13 @@ describe('abrir la caja desde el TPV', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('al devolver, con su texto y su botón', () => {
+    const { onConfirm } = renderDialog({ description: 'Para devolver a tarjeta hay que abrirla.', confirmLabel: 'Abrir caja y devolver' });
+    expect(screen.getByText('Para devolver a tarjeta hay que abrirla.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Abrir caja y devolver/ }));
+    expect(onConfirm).toHaveBeenCalledWith(60);
   });
 
   it('desde el aviso, el botón solo abre la caja', () => {

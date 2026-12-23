@@ -22,6 +22,8 @@ export function OpenRegisterDialog({
   onConfirm,
   forCheckout = true,
   isWorking = false,
+  description,
+  confirmLabel,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -31,6 +33,9 @@ export function OpenRegisterDialog({
   /** true si se abre al pulsar «Cobrar» (sigue con el cobro); false desde el aviso. */
   forCheckout?: boolean;
   isWorking?: boolean;
+  /** Texto y botón a medida (p. ej. al devolver); si no, los del cobro. */
+  description?: string;
+  confirmLabel?: string;
 }) {
   const [amount, setAmount] = useState('');
 
@@ -56,9 +61,9 @@ export function OpenRegisterDialog({
             La caja está cerrada
           </DialogTitle>
           <DialogDescription>
-            {forCheckout
+            {description ?? (forCheckout
               ? 'Para cobrar hay que abrir la caja, con cualquier forma de pago. La venta sigue donde estaba.'
-              : 'Ábrela para poder cobrar, con cualquier forma de pago.'}
+              : 'Ábrela para poder cobrar, con cualquier forma de pago.')}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -89,7 +94,7 @@ export function OpenRegisterDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
           <Button onClick={confirm} disabled={isWorking || value === null}>
             <Unlock className="w-4 h-4 mr-2" />
-            {forCheckout ? 'Abrir caja y cobrar' : 'Abrir caja'}
+            {confirmLabel ?? (forCheckout ? 'Abrir caja y cobrar' : 'Abrir caja')}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -3,7 +3,7 @@
 // mínimo y apunta si aceptan el ticket por correo, aunque desde la 0030 solo los
 // administradores editen clientes. Con dependientes con PIN hace falta una sesión.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { asUser, createTestDb, createUser, RLS_DB_URL, type Sql, type TestDb } from './harness';
+import { asUser, createTestDb, createUser, openRegister, RLS_DB_URL, type Sql, type TestDb } from './harness';
 
 const PERMISO_DENEGADO = { code: '42501' };
 const DATO_NO_VALIDO = { code: '22023' };
@@ -62,6 +62,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · cliente en el TPV', () => {
       INSERT INTO products (business_id, name, price, stock_quantity, track_inventory)
       VALUES (${negocio}, 'Zueco', 100, 100, true) RETURNING id`;
     producto = p.id;
+    await openRegister(sql, negocio);
   }, 120_000);
 
   afterAll(async () => {
