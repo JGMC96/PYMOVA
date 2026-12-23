@@ -301,6 +301,11 @@ export type Database = {
         Row: {
           created_at: string
           currency: string
+          fiscal_address: string | null
+          fiscal_city: string | null
+          fiscal_country: string
+          fiscal_postal_code: string | null
+          fiscal_province: string | null
           id: string
           industry: string | null
           legal_name: string | null
@@ -312,16 +317,16 @@ export type Database = {
           timezone: string
           trade_name: string | null
           updated_at: string
-          fiscal_address: string | null
-          fiscal_city: string | null
-          fiscal_country: string
-          fiscal_postal_code: string | null
-          fiscal_province: string | null
         }
         ComputedFields: never
         Insert: {
           created_at?: string
           currency?: string
+          fiscal_address?: string | null
+          fiscal_city?: string | null
+          fiscal_country?: string
+          fiscal_postal_code?: string | null
+          fiscal_province?: string | null
           id?: string
           industry?: string | null
           legal_name?: string | null
@@ -333,15 +338,15 @@ export type Database = {
           timezone?: string
           trade_name?: string | null
           updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          currency?: string
           fiscal_address?: string | null
           fiscal_city?: string | null
           fiscal_country?: string
           fiscal_postal_code?: string | null
           fiscal_province?: string | null
-        }
-        Update: {
-          created_at?: string
-          currency?: string
           id?: string
           industry?: string | null
           legal_name?: string | null
@@ -353,11 +358,6 @@ export type Database = {
           timezone?: string
           trade_name?: string | null
           updated_at?: string
-          fiscal_address?: string | null
-          fiscal_city?: string | null
-          fiscal_country?: string
-          fiscal_postal_code?: string | null
-          fiscal_province?: string | null
         }
         Relationships: []
       }
@@ -580,8 +580,12 @@ export type Database = {
       }
       clients: {
         Row: {
+          address: string | null
           business_id: string
+          city: string | null
+          client_type: string
           company: string | null
+          country: string
           created_at: string
           created_by: string | null
           email: string | null
@@ -589,25 +593,25 @@ export type Database = {
           external_source: string | null
           id: string
           is_active: boolean
+          legal_name: string | null
           name: string
           notes: string | null
           phone: string | null
-          receipt_email_consent: boolean
-          receipt_email_consent_at: string | null
-          updated_at: string
-          address: string | null
-          city: string | null
-          client_type: string
-          country: string
-          legal_name: string | null
           postal_code: string | null
           province: string | null
+          receipt_email_consent: boolean
+          receipt_email_consent_at: string | null
           tax_id: string | null
+          updated_at: string
         }
         ComputedFields: never
         Insert: {
+          address?: string | null
           business_id: string
+          city?: string | null
+          client_type?: string
           company?: string | null
+          country?: string
           created_at?: string
           created_by?: string | null
           email?: string | null
@@ -615,24 +619,24 @@ export type Database = {
           external_source?: string | null
           id?: string
           is_active?: boolean
+          legal_name?: string | null
           name: string
           notes?: string | null
           phone?: string | null
-          receipt_email_consent?: boolean
-          receipt_email_consent_at?: string | null
-          updated_at?: string
-          address?: string | null
-          city?: string | null
-          client_type?: string
-          country?: string
-          legal_name?: string | null
           postal_code?: string | null
           province?: string | null
+          receipt_email_consent?: boolean
+          receipt_email_consent_at?: string | null
           tax_id?: string | null
+          updated_at?: string
         }
         Update: {
+          address?: string | null
           business_id?: string
+          city?: string | null
+          client_type?: string
           company?: string | null
+          country?: string
           created_at?: string
           created_by?: string | null
           email?: string | null
@@ -640,20 +644,16 @@ export type Database = {
           external_source?: string | null
           id?: string
           is_active?: boolean
+          legal_name?: string | null
           name?: string
           notes?: string | null
           phone?: string | null
-          receipt_email_consent?: boolean
-          receipt_email_consent_at?: string | null
-          updated_at?: string
-          address?: string | null
-          city?: string | null
-          client_type?: string
-          country?: string
-          legal_name?: string | null
           postal_code?: string | null
           province?: string | null
+          receipt_email_consent?: boolean
+          receipt_email_consent_at?: string | null
           tax_id?: string | null
+          updated_at?: string
         }
         Relationships: [
           {
@@ -1654,42 +1654,42 @@ export type Database = {
       invoice_items: {
         Row: {
           description: string
+          discount: number
           id: string
           invoice_id: string
           product_id: string | null
           quantity: number
-          total: number
-          unit_price: number
-          discount: number
           sale_item_id: string | null
           tax_rate: number | null
+          total: number
+          unit_price: number
           variant_id: string | null
         }
         ComputedFields: never
         Insert: {
           description: string
+          discount?: number
           id?: string
           invoice_id: string
           product_id?: string | null
           quantity?: number
-          total?: number
-          unit_price?: number
-          discount?: number
           sale_item_id?: string | null
           tax_rate?: number | null
+          total?: number
+          unit_price?: number
           variant_id?: string | null
         }
         Update: {
           description?: string
+          discount?: number
           id?: string
           invoice_id?: string
           product_id?: string | null
           quantity?: number
-          total?: number
-          unit_price?: number
-          discount?: number
           sale_item_id?: string | null
           tax_rate?: number | null
+          total?: number
+          unit_price?: number
           variant_id?: string | null
         }
         Relationships: [
@@ -1707,90 +1707,144 @@ export type Database = {
             referencedRelation: "products"
             referencedColumns: ["id"]
           },
+          {
+            foreignKeyName: "invoice_items_sale_item_id_fkey"
+            columns: ["sale_item_id"]
+            isOneToOne: false
+            referencedRelation: "sale_items"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoice_items_variant_id_fkey"
+            columns: ["variant_id"]
+            isOneToOne: false
+            referencedRelation: "product_variants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      invoice_ticket_access: {
+        Row: {
+          business_id: string
+          employee_id: string
+          granted_at: string
+          granted_by: string | null
+          id: string
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          employee_id: string
+          granted_at?: string
+          granted_by?: string | null
+          id?: string
+        }
+        Update: {
+          business_id?: string
+          employee_id?: string
+          granted_at?: string
+          granted_by?: string | null
+          id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "invoice_ticket_access_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoice_ticket_access_employee_id_fkey"
+            columns: ["employee_id"]
+            isOneToOne: true
+            referencedRelation: "hr_employees"
+            referencedColumns: ["id"]
+          },
         ]
       }
       invoices: {
         Row: {
+          aeat_type: string | null
           business_id: string
           client_id: string | null
           created_at: string
           created_by: string | null
           due_date: string | null
           id: string
-          invoice_number: string | null
-          notes: string | null
-          paid_at: string | null
-          status: Database["public"]["Enums"]["invoice_status"]
-          subtotal: number
-          tax: number
-          total: number
-          updated_at: string
-          aeat_type: string | null
           invoice_kind: string
+          invoice_number: string | null
           issue_date: string | null
           issued_at: string | null
           issuer_snapshot: Json | null
+          notes: string | null
           operation_date: string | null
+          paid_at: string | null
           payment_note: string | null
           recipient_snapshot: Json | null
           rectifies_invoice_id: string | null
           source_sale_id: string | null
+          status: Database["public"]["Enums"]["invoice_status"]
+          subtotal: number
+          tax: number
           tax_rate: number | null
+          total: number
+          updated_at: string
         }
         ComputedFields: never
         Insert: {
+          aeat_type?: string | null
           business_id: string
           client_id?: string | null
           created_at?: string
           created_by?: string | null
           due_date?: string | null
           id?: string
-          invoice_number?: string | null
-          notes?: string | null
-          paid_at?: string | null
-          status?: Database["public"]["Enums"]["invoice_status"]
-          subtotal?: number
-          tax?: number
-          total?: number
-          updated_at?: string
-          aeat_type?: string | null
           invoice_kind?: string
+          invoice_number?: string | null
           issue_date?: string | null
           issued_at?: string | null
           issuer_snapshot?: Json | null
+          notes?: string | null
           operation_date?: string | null
+          paid_at?: string | null
           payment_note?: string | null
           recipient_snapshot?: Json | null
           rectifies_invoice_id?: string | null
           source_sale_id?: string | null
+          status?: Database["public"]["Enums"]["invoice_status"]
+          subtotal?: number
+          tax?: number
           tax_rate?: number | null
+          total?: number
+          updated_at?: string
         }
         Update: {
+          aeat_type?: string | null
           business_id?: string
           client_id?: string | null
           created_at?: string
           created_by?: string | null
           due_date?: string | null
           id?: string
-          invoice_number?: string | null
-          notes?: string | null
-          paid_at?: string | null
-          status?: Database["public"]["Enums"]["invoice_status"]
-          subtotal?: number
-          tax?: number
-          total?: number
-          updated_at?: string
-          aeat_type?: string | null
           invoice_kind?: string
+          invoice_number?: string | null
           issue_date?: string | null
           issued_at?: string | null
           issuer_snapshot?: Json | null
+          notes?: string | null
           operation_date?: string | null
+          paid_at?: string | null
           payment_note?: string | null
           recipient_snapshot?: Json | null
           rectifies_invoice_id?: string | null
           source_sale_id?: string | null
+          status?: Database["public"]["Enums"]["invoice_status"]
+          subtotal?: number
+          tax?: number
           tax_rate?: number | null
+          total?: number
+          updated_at?: string
         }
         Relationships: [
           {
@@ -1805,6 +1859,20 @@ export type Database = {
             columns: ["client_id"]
             isOneToOne: false
             referencedRelation: "clients"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoices_rectifies_invoice_id_fkey"
+            columns: ["rectifies_invoice_id"]
+            isOneToOne: false
+            referencedRelation: "invoices"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoices_source_sale_id_fkey"
+            columns: ["source_sale_id"]
+            isOneToOne: false
+            referencedRelation: "sales"
             referencedColumns: ["id"]
           },
         ]
@@ -5407,12 +5475,21 @@ export type Database = {
         Returns: boolean
       }
       hr_retention_start: { Args: Record<PropertyKey, never>; Returns: string }
-      is_valid_es_tax_id: { Args: { _v: string }; Returns: boolean }
+      invoice_issuer_snapshot: { Args: { _business_id: string }; Returns: Json }
+      invoice_recipient_snapshot: {
+        Args: { _business_id: string; _client_id: string }
+        Returns: Json
+      }
+      invoice_ticket_actor: {
+        Args: { _business_id: string; _seller_session_id: string }
+        Returns: string
+      }
       is_member_of_business: {
         Args: { _business_id: string }
         Returns: boolean
       }
       is_super_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      is_valid_es_tax_id: { Args: { _v: string }; Returns: boolean }
       issue_scheduled_job_ticket: { Args: { _action: string }; Returns: string }
       leave_business: { Args: { _business_id: string }; Returns: undefined }
       list_clients_with_stats: {
@@ -5453,7 +5530,6 @@ export type Database = {
         }
         Returns: number
       }
-      normalize_tax_id: { Args: { _v: string }; Returns: string }
       next_barcodes: {
         Args: { _business_id: string; _count: number; _reserve?: boolean }
         Returns: string[]
@@ -5462,6 +5538,11 @@ export type Database = {
         Args: { _business_id: string; _kind: string }
         Returns: number
       }
+      next_invoice_number_text: {
+        Args: { _business_id: string }
+        Returns: string
+      }
+      normalize_tax_id: { Args: { _v: string }; Returns: string }
       open_register_session: {
         Args: {
           _business_id: string
@@ -5685,10 +5766,6 @@ export type Database = {
         Args: { _business_id: string; _employee_id: string; _pin: string }
         Returns: undefined
       }
-      set_invoice_ticket_access: {
-        Args: { _allowed: boolean; _business_id: string; _employee_id: string }
-        Returns: undefined
-      }
       set_invoice_status: {
         Args: {
           _business_id: string
@@ -5696,6 +5773,10 @@ export type Database = {
           _status: Database["public"]["Enums"]["invoice_status"]
         }
         Returns: Database["public"]["Enums"]["invoice_status"]
+      }
+      set_invoice_ticket_access: {
+        Args: { _allowed: boolean; _business_id: string; _employee_id: string }
+        Returns: undefined
       }
       set_marketing_task_done: {
         Args: { _done: boolean; _task_id: string }
