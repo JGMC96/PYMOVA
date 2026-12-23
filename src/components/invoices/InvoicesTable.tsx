@@ -1,6 +1,10 @@
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { MoreHorizontal, Send, XCircle, FileText } from 'lucide-react';
+import { MoreHorizontal, Send, XCircle, FileText, Printer } from 'lucide-react';
+import { toast } from 'sonner';
+import { useBusiness } from '@/contexts/BusinessContext';
+import { fetchInvoiceDocument } from '@/hooks/useInvoiceTicket';
+import { printInvoice } from '@/lib/invoiceDoc';
 import {
   Table,
   TableBody,
@@ -32,7 +36,7 @@ interface InvoicesTableProps {
 
 const STATUS_CONFIG: Record<InvoiceStatus, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' }> = {
   draft: { label: 'Borrador', variant: 'secondary' },
-  sent: { label: 'Enviada', variant: 'default' },
+  sent: { label: 'Emitida', variant: 'default' },
   paid: { label: 'Pagada', variant: 'default' },
   overdue: { label: 'Vencida', variant: 'destructive' },
   cancelled: { label: 'Cancelada', variant: 'outline' },
@@ -42,6 +46,17 @@ export function InvoicesTable({ invoices, isLoading, onStatusChange }: InvoicesT
   // Cambiar el estado de una factura, solo administradores (0031; por RPC desde la 0050).
   const { isAdmin } = useRoleAccess('admin');
   const { format: formatPrice } = useMoney();
+  const { activeBusinessId } = useBusiness();
+  const print = async (invoice: InvoiceWithClient) => {
+    if (!activeBusinessId) return;
+    try {
+      const doc = await fetchInvoiceDocument(activeBusinessId, invoice.id);
+      // La de un ticket ya se imprimió en la tienda: desde aquí sale como copia.
+      printInvoice(doc, { copy: invoice.invoice_kind === 'canje_ticket' });
+    } catch (e) {
+      toast.error((e as { message?: string }).message ?? 'No se ha podido leer la factura');
+    }
+  };
   if (isLoading) {
     return (
       <div className="space-y-3">
@@ -81,14 +96,19 @@ export function InvoicesTable({ invoices, isLoading, onStatusChange }: InvoicesT
         <TableBody>
           {invoices.map((invoice) => {
             const statusConfig = STATUS_CONFIG[invoice.status];
-            // 0050: «pagada» y «vencida» salen de los cobros; una factura con cobros no se cancela
-            // (lo comprueba el servidor).
+            // 0050: «pagada» y «vencida» salen de los cobros. 0068: emitir le pone número y congela
+            // los datos; solo se cancela un borrador (lo emitido se corrige con una rectificativa).
             const canMarkAsSent = invoice.status === 'draft';
-            const canCancel = invoice.status === 'draft' || invoice.status === 'sent' || invoice.status === 'overdue';
+            const canCancel = invoice.status === 'draft';
 
             return (
               <TableRow key={invoice.id}>
-                <TableCell className="font-medium">{invoice.invoice_number}</TableCell>
+                <TableCell className="font-medium">
+                  {invoice.invoice_number ?? <span className="text-muted-foreground">Sin número</span>}
+                  {invoice.invoice_kind === 'canje_ticket' && (
+                    <Badge variant="outline" className="ml-2 text-xs">Ticket</Badge>
+                  )}
+                </TableCell>
                 <TableCell>{invoice.client_name || '-'}</TableCell>
                 <TableCell className="text-right font-medium">
                   {formatPrice(invoice.total)}
@@ -102,7 +122,7 @@ export function InvoicesTable({ invoices, isLoading, onStatusChange }: InvoicesT
                   </Badge>
                 </TableCell>
                 <TableCell>
-                  {format(new Date(invoice.created_at), 'dd MMM yyyy', { locale: es })}
+                  {format(new Date(invoice.issue_date ? `${invoice.issue_date}T12:00:00` : invoice.created_at), 'dd MMM yyyy', { locale: es })}
                 </TableCell>
                 <TableCell>
                   {invoice.due_date
@@ -118,10 +138,19 @@ export function InvoicesTable({ invoices, isLoading, onStatusChange }: InvoicesT
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => void print(invoice)}>
+                        <Printer className="h-4 w-4 mr-2" />
+                        {invoice.invoice_number ? 'Imprimir o guardar en PDF' : 'Ver borrador'}
+                      </DropdownMenuItem>
                       {canMarkAsSent && (
-                        <DropdownMenuItem onClick={() => onStatusChange(invoice.id, 'sent')}>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            if (!window.confirm('¿Emitir la factura? Recibe su número y ya no se podrá cambiar ni cancelar.')) return;
+                            onStatusChange(invoice.id, 'sent');
+                          }}
+                        >
                           <Send className="h-4 w-4 mr-2" />
-                          Marcar como Enviada
+                          Emitir (le pone número)
                         </DropdownMenuItem>
                       )}
                       {canMarkAsSent && canCancel && (
@@ -130,13 +159,13 @@ export function InvoicesTable({ invoices, isLoading, onStatusChange }: InvoicesT
                       {canCancel && (
                         <DropdownMenuItem
                           onClick={() => {
-                            if (!window.confirm(`¿Cancelar la factura ${invoice.invoice_number}? Conserva su número y no se puede deshacer.`)) return;
+                            if (!window.confirm('¿Cancelar este borrador? No se puede deshacer.')) return;
                             onStatusChange(invoice.id, 'cancelled');
                           }}
                           className="text-destructive focus:text-destructive"
                         >
                           <XCircle className="h-4 w-4 mr-2" />
-                          Cancelar Factura
+                          Cancelar borrador
                         </DropdownMenuItem>
                       )}
                     </DropdownMenuContent>

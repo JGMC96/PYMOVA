@@ -84,11 +84,11 @@ export function useInvoices(): UseInvoicesReturn {
         query = query.eq('status', statusFilter);
       }
 
-      // Search filter (invoice_number or client name)
+      // Búsqueda por número, o por nombre o NIF del cliente tal como quedó en la factura (0068).
       const sanitizedTerm = sanitizeSearchTerm(searchTerm);
       if (sanitizedTerm) {
         query = query.or(
-          `invoice_number.ilike.%${sanitizedTerm}%`
+          `invoice_number.ilike.%${sanitizedTerm}%,recipient_snapshot->>tax_id.ilike.%${sanitizedTerm}%,recipient_snapshot->>name.ilike.%${sanitizedTerm}%`
         );
       }
 
@@ -207,11 +207,11 @@ export function useInvoices(): UseInvoicesReturn {
         throw rpcError;
       }
 
-      const invoiceNumber = result?.[0]?.invoice_number || 'Nueva';
-      
+      // 0068: el borrador no tiene número; se lo pone «Emitir».
+      void result;
       toast({
-        title: 'Factura creada',
-        description: `Factura ${invoiceNumber} creada correctamente`,
+        title: 'Borrador creado',
+        description: 'La factura recibe su número al emitirla',
       });
 
       await fetchInvoices();

@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useBusiness } from '@/contexts/BusinessContext';
 import { useToast } from '@/hooks/use-toast';
 import type { Client } from '@/types/database';
+import { normalizeTaxId, type FiscalData } from '@/lib/nif';
 
 export interface ClientFormData {
   name: string;
@@ -10,6 +11,23 @@ export interface ClientFormData {
   phone?: string;
   company?: string;
   notes?: string;
+  /** Datos fiscales (0068). Si llegan, se guardan todos. */
+  fiscal?: Omit<FiscalData, 'name'>;
+}
+
+/** Columnas fiscales de `clients` (0068) a partir del formulario. */
+function fiscalColumns(f: ClientFormData['fiscal']) {
+  if (!f) return {};
+  const t = (v: string) => v.trim() || null;
+  return {
+    client_type: f.client_type,
+    tax_id: normalizeTaxId(f.tax_id) || null,
+    legal_name: f.client_type === 'empresa' ? t(f.legal_name) : null,
+    address: t(f.address),
+    postal_code: t(f.postal_code),
+    city: t(f.city),
+    province: t(f.province),
+  };
 }
 
 interface UseClientsReturn {
@@ -34,6 +52,7 @@ function normalizeClientData(data: ClientFormData): ClientFormData {
     phone: data.phone?.replace(/[\s-]/g, '') || undefined,
     company: data.company?.trim() || undefined,
     notes: data.notes?.trim() || undefined,
+    fiscal: data.fiscal,
   };
 }
 
@@ -165,6 +184,7 @@ export function useClients({ fetchList = true }: { fetchList?: boolean } = {}): 
           phone: normalizedData.phone || null,
           company: normalizedData.company || null,
           notes: normalizedData.notes || null,
+          ...fiscalColumns(normalizedData.fiscal),
         });
 
       if (insertError) {
@@ -211,6 +231,7 @@ export function useClients({ fetchList = true }: { fetchList?: boolean } = {}): 
           phone: normalizedData.phone || null,
           company: normalizedData.company || null,
           notes: normalizedData.notes || null,
+          ...fiscalColumns(normalizedData.fiscal),
         })
         .eq('id', id)
         .eq('business_id', activeBusinessId);
