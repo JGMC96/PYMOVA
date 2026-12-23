@@ -95,3 +95,21 @@ export function describeOpenedAt(openedAt: string | Date): string {
   const hora = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
   return `el ${dia} ${fecha} a las ${hora}`;
 }
+
+/** ¿La venta falló porque no hay caja abierta (o se cerró en otro equipo)? */
+export function isRegisterClosedError(message: string | null | undefined): boolean {
+  return /caja est[aá] cerrada|abre la caja/i.test(message ?? '');
+}
+
+/** «Hay N ventas de hoy fuera de la caja (X €)»: aviso al cerrar si alguna se hizo sin caja. */
+export function salesOutsideRegisterWarning(
+  sales: { total: number | string | null }[],
+  opts: { showAmount?: boolean } = {},
+): string | null {
+  if (sales.length === 0) return null;
+  const sum = Math.round(sales.reduce((s, r) => s + (Number(r.total) || 0), 0) * 100) / 100;
+  const amount = opts.showAmount === false ? '' : ` (${sum.toFixed(2).replace('.', ',')} €)`;
+  return sales.length === 1
+    ? `Hay 1 venta de hoy fuera de la caja${amount}. No entra en este cierre: la tienes en el Historial.`
+    : `Hay ${sales.length} ventas de hoy fuera de la caja${amount}. No entran en este cierre: las tienes en el Historial.`;
+}
