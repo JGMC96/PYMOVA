@@ -38,6 +38,9 @@ import { CashRegisterStaleBanner } from './CashRegisterStaleBanner';
 import { VariosDialog } from './VariosDialog';
 import { VoucherDialog, type AppliedVoucher } from './VoucherDialog';
 import { GiftCardDialog } from './GiftCardDialog';
+import { OpenRegisterDialog } from './OpenRegisterDialog';
+import { suggestedOpening } from '@/lib/cierreCaja';
+import { isRegisterClosedError } from '@/lib/cobro';
 import { giftCardApplied, maskedGiftCard, newGiftCardKey, type AppliedGiftCard } from '@/lib/giftCards';
 import { debitGiftCard, voidGiftCardDebit, type GiftCardCharge } from '@/hooks/useGiftCards';
 import { useBusiness } from '@/contexts/BusinessContext';
@@ -68,7 +71,9 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
   const { settings } = useBusinessSettings();
   const { activeBusiness } = useBusiness();
   const { profile } = useStoreProfile();
-  const { openSession, refresh: refreshRegister } = useCashRegister();
+  const {
+    openSession, history: registerHistory, isWorking: registerWorking, openRegister, refresh: refreshRegister,
+  } = useCashRegister();
   const sellerSession = useSellerSession();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -101,6 +106,13 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
   };
   const [ticket, setTicket] = useState<TicketData | null>(null);
   const [ticketOpen, setTicketOpen] = useState(false);
+  // Caja cerrada: se pide abrirla. `forCheckout`: al pulsar «Cobrar», y después sigue el cobro.
+  const [openAsk, setOpenAsk] = useState(false);
+  const [openAskForCheckout, setOpenAskForCheckout] = useState(true);
+  const askToOpenRegister = (forCheckout: boolean) => {
+    setOpenAskForCheckout(forCheckout);
+    setOpenAsk(true);
+  };
   const barcodeRef = useRef<HTMLInputElement>(null);
   const layoutRef = useRef<HTMLDivElement>(null);
   const fitHeight = useFitToViewport(layoutRef, {
@@ -304,7 +316,8 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
   const itemCount = cart.reduce((sum, i) => sum + i.quantity, 0);
   const PayIcon = paidByVoucher ? Ticket : paidByGift ? Gift : PAYMENT_ICONS[selectedPayment] ?? Banknote;
 
-  const handleCheckout = async () => {
+  /** `registerReady`: la caja se acaba de abrir desde el TPV (el estado aún no lo sabe). */
+  const handleCheckout = async (opts: { registerReady?: boolean } = {}) => {
     if (cart.length === 0 || isCreating) return;
     const method = paymentMethod;
     const usesCash = method === 'cash' || method === 'mixed';
@@ -312,9 +325,14 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
       toast.error(split.problem);
       return;
     }
-    if (usesCash && !openSession) {
-      toast.error('Abre la caja para cobrar en efectivo');
-      return;
+    // Sin caja abierta no se cobra, con ninguna forma de pago (antes de descontar nada de una
+    // tarjeta regalo). Primero se mira de nuevo: puede que otro equipo la haya abierto.
+    if (!openSession && !opts.registerReady) {
+      const current = await refreshRegister();
+      if (!current) {
+        askToOpenRegister(true);
+        return;
+      }
     }
     if (usesCash && cashShortfall) {
       toast.error('El efectivo entregado es menor que el total');
@@ -394,6 +412,14 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
       giftKeyRef.current = null;
     }
 
+    if (!result && isRegisterClosedError(failure)) {
+      // La caja se cerró en otro equipo: se recarga y, si no hay otra abierta, se ofrece abrirla.
+      // El carrito sigue intacto.
+      const current = await refreshRegister();
+      if (current) toast.info('La caja ha cambiado en otro equipo. Vuelve a pulsar «Cobrar».');
+      else askToOpenRegister(true);
+    }
+
     if (!result && seller && isSellerSessionError(failure)) {
       // La sesión ya no vale (caducada o cerrada en otro sitio): fuera de la lista;
       // al volver a cobrar se preguntará de nuevo.
@@ -443,12 +469,27 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
     }
   };
 
+  /** Abre la caja desde el TPV (con el PIN de quien abre) y, si venía de «Cobrar», sigue. */
+  const openRegisterFromPos = async (amount: number, thenCheckout: boolean) => {
+    const pick = await sellerSession.chooseSeller('la apertura de caja');
+    if (pick.cancelled) return;
+    const ok = await openRegister(amount, { sellerSessionId: pick.seller?.sessionId ?? null, okIfAlreadyOpen: true });
+    if (!ok) {
+      if (pick.seller) sellerSession.dropSession(pick.seller.sessionId);
+      return;
+    }
+    if (thenCheckout) await handleCheckout({ registerReady: true });
+  };
+
   return (
     <>
       <SellerBar />
       {!openSession ? (
-        <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-600 dark:text-amber-400">
-          No hay caja abierta. Para cobrar en efectivo, ábrela en <strong>Ventas › Caja</strong>. Con tarjeta puedes vender igualmente.
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-600 dark:text-amber-400">
+          <span>No hay caja abierta. Ábrela para poder cobrar.</span>
+          <Button size="sm" variant="outline" className="h-8" onClick={() => askToOpenRegister(false)}>
+            Abrir caja
+          </Button>
         </div>
       ) : (
         <CashRegisterStaleBanner openedAt={openSession.opened_at} onGoToRegister={onGoToRegister} />
@@ -957,7 +998,6 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
               {payOptions.map((method) => {
                 const Icon = PAYMENT_ICONS[method] ?? Banknote;
                 const active = method === selectedPayment;
-                const blocked = (method === 'cash' || method === 'mixed') && !openSession;
                 return (
                   <Button
                     key={method}
@@ -966,8 +1006,6 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
                     aria-checked={active}
                     variant={active ? 'default' : 'outline'}
                     className="h-11"
-                    disabled={blocked}
-                    title={blocked ? 'Abre la caja para cobrar en efectivo' : undefined}
                     onClick={() => setSelectedPayment(method)}
                   >
                     <Icon className="w-4 h-4 mr-1.5" />
@@ -1090,6 +1128,14 @@ export function POSPanel({ onGoToRegister }: { onGoToRegister?: () => void } = {
         </div>
       </div>
 
+      <OpenRegisterDialog
+        open={openAsk}
+        onOpenChange={setOpenAsk}
+        lastKeep={suggestedOpening(registerHistory[0])}
+        forCheckout={openAskForCheckout}
+        isWorking={registerWorking}
+        onConfirm={(amount) => void openRegisterFromPos(amount, openAskForCheckout)}
+      />
       <GiftCardDialog
         open={giftOpen}
         onOpenChange={(o) => {

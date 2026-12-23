@@ -11,6 +11,8 @@ import {
   type ClosingDoc,
 } from '@/lib/cierreCaja';
 import { PAYMENT_LABELS } from '@/lib/storeProfiles';
+import { salesOutsideRegisterWarning } from '@/lib/cobro';
+import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
 
 const fmt = (n: number) => `${n.toFixed(2).replace('.', ',')} €`;
@@ -72,6 +74,29 @@ export function CloseRegisterDialog({
   const [keepRaw, setKeepRaw] = useState('');
   const [request, setRequest] = useState<CloseRequest | null>(null);
   const [snapshot, setSnapshot] = useState<{ session: RegisterSession; summary: RegisterSummaryRow[] } | null>(null);
+  // Ventas de hoy guardadas sin caja (no entran en este cierre): solo para avisar.
+  const [outside, setOutside] = useState<{ total: number }[]>([]);
+
+  useEffect(() => {
+    if (!open || !session?.business_id) return;
+    let cancelled = false;
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    void supabase
+      .from('sales')
+      .select('total')
+      .eq('business_id', session.business_id)
+      .is('register_session_id', null)
+      .gte('created_at', startOfToday.toISOString())
+      .then(({ data }) => {
+        if (!cancelled) setOutside((data ?? []) as { total: number }[]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, session?.business_id]);
+  // A ciegas, sin importe: solo cuántas.
+  const outsideWarning = salesOutsideRegisterWarning(outside, { showAmount: !isBlind });
 
   useEffect(() => {
     if (!open) return;
@@ -189,6 +214,15 @@ export function CloseRegisterDialog({
 
         {step === 1 && (
           <div className="space-y-4 text-sm">
+            {outsideWarning && (
+              <p
+                role="status"
+                className="flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-400"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                {outsideWarning}
+              </p>
+            )}
             <div className="space-y-1">
               <p className="font-medium">Ventas del turno</p>
               {summary.filter((r) => Number(r.sales_count) > 0).length === 0 ? (

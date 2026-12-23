@@ -69,8 +69,9 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
   const [isLoading, setIsLoading] = useState(true);
   const [isWorking, setIsWorking] = useState(false);
 
-  const fetchSessions = useCallback(async () => {
-    if (!activeBusiness?.id) return;
+  /** Recarga las cajas; devuelve la abierta (o null), para quien necesite saberlo ya. */
+  const fetchSessions = useCallback(async (): Promise<RegisterSession | null> => {
+    if (!activeBusiness?.id) return null;
     setIsLoading(true);
 
     const { data, error } = await supabase
@@ -84,7 +85,7 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
       console.error('Error fetching register sessions:', error);
       toast.error('Error al cargar las cajas');
       setIsLoading(false);
-      return;
+      return null;
     }
 
     const sessions = (data ?? []) as RegisterSession[];
@@ -115,6 +116,7 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
     }
 
     setIsLoading(false);
+    return current;
   }, [activeBusiness?.id, sessionsKey]);
 
   useEffect(() => {
@@ -123,7 +125,11 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
 
   const openRegister = async (
     openingAmount: number,
-    opts: { sellerSessionId?: string | null } = {},
+    opts: {
+      sellerSessionId?: string | null;
+      /** Desde el TPV: si otro equipo la abrió entre medias, vale igual (no es un error). */
+      okIfAlreadyOpen?: boolean;
+    } = {},
   ): Promise<boolean> => {
     if (!activeBusiness?.id) return false;
     setIsWorking(true);
@@ -136,6 +142,11 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
     setIsWorking(false);
 
     if (error) {
+      if (opts.okIfAlreadyOpen && /ya hay una caja abierta/i.test(error.message ?? '')) {
+        toast.info('La caja ya estaba abierta en otro equipo');
+        await fetchSessions();
+        return true;
+      }
       console.error('Error opening register:', error);
       toast.error(error.message || 'No se pudo abrir la caja');
       return false;
