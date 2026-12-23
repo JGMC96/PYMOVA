@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -23,6 +23,11 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import type { Client } from '@/types/database';
 import type { ClientFormData } from '@/hooks/useClients';
+import { supabase } from '@/integrations/supabase/client';
+import { FiscalDataFields } from '@/components/invoices/FiscalDataFields';
+import { EMPTY_FISCAL_DATA, isValidPostalCode, isValidTaxId, type FiscalData } from '@/lib/nif';
+
+const FISCAL_COLUMNS = 'client_type, tax_id, legal_name, address, postal_code, city, province';
 
 const clientSchema = z.object({
   name: z.string()
@@ -42,7 +47,7 @@ type FormValues = z.infer<typeof clientSchema>;
 interface ClientFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  client?: Pick<Client, 'name' | 'email' | 'phone' | 'company' | 'notes'> | null;
+  client?: (Pick<Client, 'name' | 'email' | 'phone' | 'company' | 'notes'> & { id?: string }) | null;
   onSubmit: (data: ClientFormData) => Promise<boolean>;
   isSubmitting: boolean;
 }
@@ -55,6 +60,38 @@ export function ClientFormDialog({
   isSubmitting,
 }: ClientFormDialogProps) {
   const isEditing = !!client;
+  const [fiscal, setFiscal] = useState<FiscalData>(EMPTY_FISCAL_DATA);
+  const [fiscalError, setFiscalError] = useState<string | null>(null);
+
+  // Datos fiscales de la ficha (la lista de clientes no los trae).
+  useEffect(() => {
+    setFiscalError(null);
+    setFiscal(EMPTY_FISCAL_DATA);
+    if (!open || !client?.id) return;
+    let cancelled = false;
+    void supabase
+      .from('clients')
+      .select(FISCAL_COLUMNS)
+      .eq('id', client.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        const d = data as Partial<Record<keyof FiscalData, string | null>>;
+        setFiscal({
+          client_type: d.client_type === 'empresa' ? 'empresa' : 'particular',
+          name: '',
+          legal_name: d.legal_name ?? '',
+          tax_id: d.tax_id ?? '',
+          address: d.address ?? '',
+          postal_code: d.postal_code ?? '',
+          city: d.city ?? '',
+          province: d.province ?? '',
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, client?.id]);
 
   const form = useForm<FormValues>({
     resolver: zodResolver(clientSchema),
@@ -91,7 +128,18 @@ export function ClientFormDialog({
   }, [open, client, form]);
 
   const handleSubmit = async (values: FormValues) => {
+    if (fiscal.tax_id.trim() && !isValidTaxId(fiscal.tax_id)) {
+      setFiscalError('El NIF no es válido.');
+      return;
+    }
+    if (fiscal.postal_code.trim() && !isValidPostalCode(fiscal.postal_code)) {
+      setFiscalError('El código postal tiene que tener 5 cifras.');
+      return;
+    }
+    setFiscalError(null);
+    const { name: _n, ...fiscalData } = fiscal;
     const success = await onSubmit({
+      fiscal: fiscalData,
       name: values.name,
       email: values.email || undefined,
       phone: values.phone || undefined,
@@ -106,7 +154,7 @@ export function ClientFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[425px]">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle>
             {isEditing ? 'Editar cliente' : 'Nuevo cliente'}
@@ -202,6 +250,15 @@ export function ClientFormDialog({
                 </FormItem>
               )}
             />
+
+            <fieldset className="space-y-3 rounded-md border p-3">
+              <legend className="px-1 text-sm font-medium">Datos fiscales</legend>
+              <p className="text-xs text-muted-foreground">
+                Para hacerle facturas: NIF, dirección, código postal y población.
+              </p>
+              <FiscalDataFields value={fiscal} onChange={setFiscal} disabled={isSubmitting} />
+              {fiscalError && <p className="text-sm text-destructive">{fiscalError}</p>}
+            </fieldset>
 
             <DialogFooter>
               <Button

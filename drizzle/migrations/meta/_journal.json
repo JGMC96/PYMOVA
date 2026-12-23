@@ -477,6 +477,13 @@
       "when": 1797160920301,
       "tag": "0067_tarjetas_regalo_shopify",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798056568979,
+      "tag": "0068_facturas_desde_ticket",
+      "breakpoints": true
     }
   ]
 }

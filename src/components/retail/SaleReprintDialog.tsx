@@ -8,11 +8,14 @@ import { useTicketConfig } from '@/hooks/useTicketConfig';
 import { saleTicketDoc, type StoredSaleRow } from '@/lib/saleTicket';
 import { printGiftTicket, printTicket, type TicketDoc } from '@/lib/ticket';
 import { TicketPreview } from './TicketPreview';
+import { useSaleInvoices } from '@/hooks/useInvoiceTicket';
 
 /** Reimprimir el ticket de una venta del historial. */
 export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; onClose: () => void }) {
   const { business, prefs, taxRate } = useTicketConfig();
   const [doc, setDoc] = useState<TicketDoc | null>(null);
+  // Si el ticket se canjeó por una factura (0068), se avisa: la factura es la que vale.
+  const invoice = useSaleInvoices(saleId ? [saleId] : []).data?.get(saleId ?? '');
 
   useEffect(() => {
     setDoc(null);
@@ -73,6 +76,13 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
           <div className="flex justify-center py-10">
             <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
           </div>
+        )}
+
+        {invoice && (
+          <p className="rounded-md bg-muted px-3 py-2 text-sm">
+            Este ticket se canjeó por la factura <b>{invoice.invoice_number}</b>. La factura se reimprime desde el
+            historial de ventas.
+          </p>
         )}
 
         <DialogFooter className="gap-2 sm:gap-2">

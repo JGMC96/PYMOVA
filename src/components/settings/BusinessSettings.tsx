@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from 'sonner';
+import { isValidPostalCode, isValidTaxId, normalizeTaxId } from '@/lib/nif';
 
 const INDUSTRIES = [
   { value: 'retail', label: 'Comercio minorista' },
@@ -45,7 +46,13 @@ const TIMEZONES = [
 const businessSchema = z.object({
   name: z.string().min(2, 'Nombre requerido').max(100, 'Máximo 100 caracteres'),
   legal_name: z.string().max(150, 'Máximo 150 caracteres').optional().or(z.literal('')),
-  tax_id: z.string().max(30, 'Máximo 30 caracteres').optional().or(z.literal('')),
+  tax_id: z.string().max(30, 'Máximo 30 caracteres').optional().or(z.literal(''))
+    .refine((v) => !v || isValidTaxId(v), 'NIF no válido: revisa la letra o el dígito de control'),
+  fiscal_address: z.string().max(200, 'Máximo 200 caracteres').optional().or(z.literal('')),
+  fiscal_postal_code: z.string().optional().or(z.literal(''))
+    .refine((v) => !v || isValidPostalCode(v), 'Tiene que tener 5 cifras'),
+  fiscal_city: z.string().max(100, 'Máximo 100 caracteres').optional().or(z.literal('')),
+  fiscal_province: z.string().max(100, 'Máximo 100 caracteres').optional().or(z.literal('')),
   trade_name: z.string().max(100, 'Máximo 100 caracteres').optional().or(z.literal('')),
   industry: z.string().optional(),
   currency: z.string(),
@@ -66,6 +73,10 @@ export function BusinessSettings() {
       name: '',
       legal_name: '',
       tax_id: '',
+      fiscal_address: '',
+      fiscal_postal_code: '',
+      fiscal_city: '',
+      fiscal_province: '',
       trade_name: '',
       industry: '',
       currency: 'EUR',
@@ -74,20 +85,39 @@ export function BusinessSettings() {
     },
   });
 
-  // Populate form when business loads
+  // Populate form when business loads. El domicilio fiscal (0068) se lee aparte.
   useEffect(() => {
-    if (activeBusiness) {
-      form.reset({
-        name: activeBusiness.name || '',
-        legal_name: activeBusiness.legal_name || '',
-        tax_id: activeBusiness.tax_id || '',
-        trade_name: activeBusiness.trade_name || '',
-        industry: activeBusiness.industry || '',
-        currency: activeBusiness.currency || 'EUR',
-        timezone: activeBusiness.timezone || 'Europe/Madrid',
-        logo_url: activeBusiness.logo_url || '',
+    if (!activeBusiness) return;
+    let cancelled = false;
+    const base = {
+      name: activeBusiness.name || '',
+      legal_name: activeBusiness.legal_name || '',
+      tax_id: activeBusiness.tax_id || '',
+      trade_name: activeBusiness.trade_name || '',
+      industry: activeBusiness.industry || '',
+      currency: activeBusiness.currency || 'EUR',
+      timezone: activeBusiness.timezone || 'Europe/Madrid',
+      logo_url: activeBusiness.logo_url || '',
+    };
+    form.reset({ ...base, fiscal_address: '', fiscal_postal_code: '', fiscal_city: '', fiscal_province: '' });
+    void supabase
+      .from('businesses')
+      .select('fiscal_address, fiscal_postal_code, fiscal_city, fiscal_province')
+      .eq('id', activeBusiness.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        form.reset({
+          ...base,
+          fiscal_address: data.fiscal_address || '',
+          fiscal_postal_code: data.fiscal_postal_code || '',
+          fiscal_city: data.fiscal_city || '',
+          fiscal_province: data.fiscal_province || '',
+        });
       });
-    }
+    return () => {
+      cancelled = true;
+    };
   }, [activeBusiness, form]);
 
 
@@ -103,7 +133,11 @@ export function BusinessSettings() {
         .update({
           name: data.name.trim(),
           legal_name: data.legal_name?.trim() || null,
-          tax_id: data.tax_id?.trim().toUpperCase() || null,
+          tax_id: normalizeTaxId(data.tax_id) || null,
+          fiscal_address: data.fiscal_address?.trim() || null,
+          fiscal_postal_code: data.fiscal_postal_code?.trim() || null,
+          fiscal_city: data.fiscal_city?.trim() || null,
+          fiscal_province: data.fiscal_province?.trim() || null,
           trade_name: data.trade_name?.trim() || null,
           industry: data.industry || null,
           currency: data.currency,
@@ -268,6 +302,69 @@ export function BusinessSettings() {
                   </FormItem>
                 )}
               />
+            </div>
+
+            <div className="space-y-4 rounded-md border p-4">
+              <div>
+                <p className="text-sm font-medium">Domicilio fiscal</p>
+                <p className="text-sm text-muted-foreground">
+                  Sale en las facturas. Sin razón social, NIF y domicilio completo no se puede emitir ninguna.
+                </p>
+              </div>
+              <FormField
+                control={form.control}
+                name="fiscal_address"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Dirección</FormLabel>
+                    <FormControl>
+                      <Input placeholder="Calle, número, local" {...field} disabled={!isAdmin} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <div className="grid gap-4 md:grid-cols-3">
+                <FormField
+                  control={form.control}
+                  name="fiscal_postal_code"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Código postal</FormLabel>
+                      <FormControl>
+                        <Input inputMode="numeric" maxLength={5} {...field} disabled={!isAdmin} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="fiscal_city"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Población</FormLabel>
+                      <FormControl>
+                        <Input {...field} disabled={!isAdmin} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="fiscal_province"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Provincia</FormLabel>
+                      <FormControl>
+                        <Input {...field} disabled={!isAdmin} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
             </div>
 
             <FormField
