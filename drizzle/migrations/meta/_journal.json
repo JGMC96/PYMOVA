@@ -484,6 +484,13 @@
       "when": 1798056568979,
       "tag": "0068_facturas_desde_ticket",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1798069097444,
+      "tag": "0069_caja_obligatoria",
+      "breakpoints": true
     }
   ]
 }
