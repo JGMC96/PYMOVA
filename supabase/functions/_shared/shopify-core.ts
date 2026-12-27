@@ -1162,6 +1162,157 @@ export function planRefundTransactions(
   return plan;
 }
 
+// ── Cambio de talla (0070) ────────────────────────────────────────────────────────────────
+// Un cambio son dos documentos en Shopify: el reembolso del par devuelto en el pedido original
+// y un pedido nuevo con la talla nueva. Lo que paga la talla nueva con el valor devuelto se
+// reparte por forma de pago una sola vez, en la base de datos (sale_returns.exchange_allocation
+// y sales.exchange_allocation); aquí solo se traduce a cobros y reembolsos de Shopify.
+
+/** Pasarela de Shopify de cada forma de pago del TPV (las que pone shopify-pos-order). */
+export const POS_PAYMENT_GATEWAY: Record<string, string> = {
+  cash: 'Efectivo',
+  card: 'Tarjeta',
+  bizum: 'Bizum',
+  transfer: 'Transferencia',
+  store_credit: VOUCHER_GATEWAY,
+  gift_card: 'Tarjeta regalo',
+};
+
+/** Etiqueta de los pedidos y reembolsos de un cambio de talla. */
+export const EXCHANGE_TAG = 'Cambio de talla';
+
+/** Una parte del reparto guardado: forma de pago del TPV e importe. */
+export interface ExchangeAllocationEntry {
+  method: string;
+  amount: number | string;
+}
+
+const cents = (s: string | number | undefined | null) => Math.round(Number(s ?? 0) * 100);
+const gatewayOf = (method: string) => POS_PAYMENT_GATEWAY[method] ?? method;
+
+/** Junta los importes de la misma pasarela, en el orden en que aparecen, y quita los de 0 €. */
+function mergeByGateway(parts: { gateway: string; amount: number }[]): { gateway: string; amount: number }[] {
+  const order: string[] = [];
+  const sum = new Map<string, number>();
+  for (const p of parts) {
+    const c = cents(p.amount);
+    if (c <= 0) continue;
+    if (!sum.has(p.gateway)) order.push(p.gateway);
+    sum.set(p.gateway, (sum.get(p.gateway) ?? 0) + c);
+  }
+  return order.map((gateway) => ({ gateway, amount: (sum.get(gateway) ?? 0) / 100 }));
+}
+
+/**
+ * Cobros del pedido de una venta de cambio: el valor del par devuelto, con las pasarelas del
+ * ticket original según el reparto guardado (así Shopify cuadra con el reembolso del pedido
+ * original), y la diferencia cobrada, si la hay, con su forma de pago.
+ */
+export function exchangeSaleTransactions(
+  allocation: ExchangeAllocationEntry[] | null | undefined,
+  payments: { method: string; amount: number | string }[],
+): { gateway: string; amount: number }[] {
+  return mergeByGateway([
+    ...(allocation ?? []).map((e) => ({ gateway: gatewayOf(e.method), amount: Number(e.amount) })),
+    ...payments.filter((p) => p.method !== 'exchange').map((p) => ({ gateway: gatewayOf(p.method), amount: Number(p.amount) })),
+  ]);
+}
+
+/**
+ * ¿Suman las partes de un cambio el importe esperado (con 1 céntimo de margen)? Si no, el pedido
+ * nuevo quedaría pagado a medias o el reembolso no cuadraría: mejor parar con un error claro
+ * (revisión de Shopify de la #118).
+ */
+export function exchangePartsMatch(parts: { amount: number | string }[] | null | undefined, expected: number): boolean {
+  const total = (parts ?? []).reduce((sum, p) => sum + cents(p.amount), 0);
+  return Math.abs(total - cents(expected)) <= 1;
+}
+
+/**
+ * Reembolso de la devolución de un cambio: plan fijo. Cada parte del reparto guardado va contra
+ * los cobros de su misma pasarela en el pedido original, sin pasar de lo que le queda a cada uno.
+ * Si alguna parte no cabe, lanza un error claro y no reparte de otra forma (revisión de Shopify,
+ * 27/12): el pedido nuevo cobró con ese mismo reparto y los dos documentos tienen que decir lo mismo.
+ */
+export function planExchangeRefundTransactions(
+  transactions: ShopifyOrderTransaction[],
+  allocation: ExchangeAllocationEntry[],
+): { parentId: string; gateway: string; amount: number }[] {
+  const ok = transactions.filter((t) => t.status === 'SUCCESS');
+  const parents = ok.filter((t) => t.kind === 'SALE' || t.kind === 'CAPTURE');
+  const left = new Map<string, number>(parents.map((t) => [t.id, 0]));
+  for (const t of parents) left.set(t.id, (left.get(t.id) ?? 0) + cents(t.amountSet?.shopMoney.amount));
+  for (const t of ok) {
+    if (t.kind === 'REFUND' && t.parentTransaction?.id && left.has(t.parentTransaction.id)) {
+      left.set(t.parentTransaction.id, (left.get(t.parentTransaction.id) ?? 0) - cents(t.amountSet?.shopMoney.amount));
+    }
+  }
+  const taken = new Map<string, number>();
+  for (const e of allocation) {
+    const gateway = gatewayOf(e.method);
+    let wanted = cents(e.amount);
+    for (const p of parents.filter((t) => t.gateway === gateway)) {
+      if (wanted <= 0) break;
+      const n = Math.min(Math.max(left.get(p.id) ?? 0, 0), wanted);
+      if (n > 0) {
+        left.set(p.id, (left.get(p.id) ?? 0) - n);
+        taken.set(p.id, (taken.get(p.id) ?? 0) + n);
+        wanted -= n;
+      }
+    }
+    if (wanted > 0) {
+      throw new Error(
+        `El pedido original no tiene cobro de «${gateway}» para reembolsar ${(wanted / 100).toFixed(2)} € del cambio: revísalo en Shopify`,
+      );
+    }
+  }
+  return parents
+    .filter((p) => (taken.get(p.id) ?? 0) > 0)
+    .map((p) => ({ parentId: p.id, gateway: p.gateway, amount: (taken.get(p.id) ?? 0) / 100 }));
+}
+
+/**
+ * Entrada de refundCreate para una devolución de tienda. Todas las líneas van con NO_RESTOCK:
+ * el stock lo mueve la cola de envíos (shopify-inventory-push), y reponer aquí lo sumaría dos
+ * veces. En un cambio de talla, la nota dice a qué ticket nuevo fue el par.
+ */
+export function posRefundInput(opts: {
+  orderGid: string;
+  returnNumber: string;
+  sellerFirstName: string | null;
+  reason: string | null;
+  lines: { lineItemId: string; quantity: number }[];
+  transactions: { parentId: string; gateway: string; amount: number }[];
+  exchangeSaleNumber?: string | null;
+  /** Cambio con diferencia a favor del cliente: importe y forma en que se le devolvió. */
+  exchangeDifference?: { amount: number; method: string } | null;
+}): Record<string, unknown> {
+  const exchange = !!opts.exchangeSaleNumber;
+  const input: Record<string, unknown> = {
+    orderId: opts.orderGid,
+    note: [
+      exchange
+        ? `${EXCHANGE_TAG} en tienda Pymova ${opts.returnNumber} → ${opts.exchangeSaleNumber}`
+        : `Devolución en tienda Pymova ${opts.returnNumber}`,
+      opts.sellerFirstName ? `Atendido por ${opts.sellerFirstName}` : null,
+      // Shopify solo reembolsa por los cobros del pedido: si la diferencia se devolvió de otra
+      // forma (p. ej. en efectivo de un ticket con tarjeta), queda dicho aquí.
+      exchange && opts.exchangeDifference && opts.exchangeDifference.amount > 0
+        ? `Diferencia de ${opts.exchangeDifference.amount.toFixed(2)} € devuelta en ${(POS_PAYMENT_GATEWAY[opts.exchangeDifference.method] ?? opts.exchangeDifference.method).toLowerCase()}`
+        : null,
+      exchange && opts.reason === EXCHANGE_TAG ? null : opts.reason,
+    ].filter(Boolean).join(' — '),
+    notify: false,
+    refundLineItems: opts.lines.map((l) => ({ lineItemId: l.lineItemId, quantity: l.quantity, restockType: 'NO_RESTOCK' })),
+  };
+  if (opts.transactions.length) {
+    input.transactions = opts.transactions.map((t) => ({
+      orderId: opts.orderGid, parentId: t.parentId, kind: 'REFUND', gateway: t.gateway, amount: t.amount.toFixed(2),
+    }));
+  }
+  return input;
+}
+
 /** Nivel de inventario (artículo de Shopify en una ubicación) para un envío de stock. */
 export interface PushLevel {
   inventory_item_gid: string;

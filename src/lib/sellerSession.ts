@@ -105,8 +105,9 @@ export function isSellerSessionError(message: string | null | undefined): boolea
 // Permisos por persona (0030)
 // ---------------------------------------------------------------------------
 
-/** adjust_stock (0057): en los negocios con PIN, todo ajuste de stock lleva el de quien lo hace. */
-export type PosAction = 'discount' | 'return' | 'close_register' | 'adjust_stock' | 'cash_movement';
+/** adjust_stock (0057): en los negocios con PIN, todo ajuste de stock lleva el de quien lo hace.
+ *  late_exchange (0070): cambio de talla fuera de plazo, con el PIN de quien puede cerrar la caja. */
+export type PosAction = 'discount' | 'return' | 'close_register' | 'adjust_stock' | 'cash_movement' | 'late_exchange';
 
 export interface PosPermission {
   employee_id: string;
@@ -137,6 +138,7 @@ export function hasPermission(p: PosPermission | null | undefined, action: PosAc
   if (action === 'return') return p.can_return;
   if (action === 'adjust_stock') return p.can_adjust_stock;
   // close_register y cash_movement: mover dinero de la caja va con el permiso de cerrarla (0059).
+  // late_exchange (0070): un cambio fuera de plazo lo autoriza un encargado (el mismo permiso).
   return p.can_close_register;
 }
 

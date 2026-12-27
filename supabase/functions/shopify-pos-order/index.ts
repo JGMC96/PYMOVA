@@ -7,13 +7,18 @@
 // antes (claim_pos_sales_for_shopify) y, antes de crear, se busca en Shopify si ya existe un
 // pedido con su sourceIdentifier (una ejecución anterior pudo crearlo y cortarse).
 // La llaman el TPV (usuario) y la tarea programada «shopify-tpv» (ticket de un solo uso).
+// La venta de un cambio de talla (0070) es un pedido más: el valor del par devuelto va con las
+// pasarelas del ticket original (reparto guardado en exchange_allocation) y lleva la etiqueta
+// «Cambio de talla» y el ticket y el pedido de origen en la nota.
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
-  posLineTaxes, posOrderAttributes, posOrderSearchQuery, posSaleTransactions, posTicketTags, POS_TAX_TITLE, VOUCHER_GATEWAY,
+  EXCHANGE_TAG, exchangePartsMatch, exchangeSaleTransactions, POS_PAYMENT_GATEWAY, posLineTaxes, posOrderAttributes, posOrderSearchQuery,
+  posSaleTransactions, posTicketTags, POS_TAX_TITLE, type ExchangeAllocationEntry,
 } from '../_shared/shopify-core.ts';
+import { sellerFirstName } from '../_shared/seller-name.ts';
 import { consumeTicket, hasTicket } from '../_shared/scheduled-ticket.ts';
 import { loadLevelsFor } from '../_shared/shopify-levels.ts';
 import { levelPages } from '../_shared/shopify-levels-db.ts';
@@ -46,14 +51,7 @@ const ORDER_BY_SOURCE = `
   }
 `;
 
-const PAYMENT_LABEL: Record<string, string> = {
-  cash: 'Efectivo',
-  card: 'Tarjeta',
-  bizum: 'Bizum',
-  transfer: 'Transferencia',
-  store_credit: VOUCHER_GATEWAY,
-  gift_card: 'Tarjeta regalo',
-};
+const PAYMENT_LABEL = POS_PAYMENT_GATEWAY;
 
 interface SaleRow {
   id: string;
@@ -67,6 +65,8 @@ interface SaleRow {
   created_at: string;
   seller_employee_id: string | null;
   shopify_order_attempts: number;
+  exchange_return_id: string | null;
+  exchange_allocation: ExchangeAllocationEntry[] | null;
   sale_items: Array<{
     id: string;
     product_id: string | null;
@@ -112,14 +112,16 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
 
   const { data: salesData, error: salesError } = await admin
     .from('sales')
-    .select('id, sale_number, total, tax, tip, voucher_amount, payment_method, notes, created_at, seller_employee_id, shopify_order_attempts, sale_items(id, product_id, variant_id, product_name, quantity, total)')
+    .select('id, sale_number, total, tax, tip, voucher_amount, payment_method, notes, created_at, seller_employee_id, shopify_order_attempts, exchange_return_id, exchange_allocation, sale_items(id, product_id, variant_id, product_name, quantity, total)')
     .in('id', ids)
     .order('created_at', { ascending: true });
   if (salesError) throw salesError;
   const claimedSales = (salesData ?? []) as unknown as SaleRow[];
 
-  // Pago mixto (0065): las formas de pago de esas ventas, para un cobro por cada una.
-  const mixedIds = claimedSales.filter((s) => s.payment_method === 'mixed').map((s) => s.id);
+  // Pago mixto (0065) y cambios de talla (0070): las formas de pago de esas ventas, para un cobro por cada una.
+  const mixedIds = claimedSales
+    .filter((s) => s.payment_method === 'mixed' || s.exchange_return_id)
+    .map((s) => s.id);
   const paymentsBySale = new Map<string, { method: string; amount: number }[]>();
   if (mixedIds.length) {
     const { data: pays, error: paysError } = await admin
@@ -178,11 +180,26 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
     .maybeSingle();
   const taxRate = Number((settings as { tax_rate?: number | null } | null)?.tax_rate ?? 21);
 
-  // Nombre de quien atendió cada venta (dependiente con o sin cuenta).
+  // Nombre de quien atendió cada venta (dependiente con o sin cuenta). A Shopify solo va el de pila.
   const sellerNames = new Map<string, string>();
   for (const id of new Set(sales.map((s) => s.seller_employee_id).filter((v): v is string => !!v))) {
     const { data: name } = await admin.rpc('employee_display_name', { _employee_id: id });
-    if (typeof name === 'string' && name) sellerNames.set(id, name);
+    const first = sellerFirstName(typeof name === 'string' ? name : null);
+    if (first) sellerNames.set(id, first);
+  }
+
+  // Ticket y pedido de origen de cada cambio de talla, para la nota y los detalles del pedido.
+  const exchangeReturnIds = sales.map((s) => s.exchange_return_id).filter((v): v is string => !!v);
+  const exchangeOrigins = new Map<string, { sale_number: string; shopify_order_name: string | null }>();
+  if (exchangeReturnIds.length) {
+    const { data: origins, error: originsError } = await admin
+      .from('sale_returns')
+      .select('id, sales!inner(sale_number, shopify_order_name)')
+      .in('id', exchangeReturnIds);
+    if (originsError) throw originsError;
+    for (const o of (origins ?? []) as unknown as { id: string; sales: { sale_number: string; shopify_order_name: string | null } }[]) {
+      exchangeOrigins.set(o.id, o.sales);
+    }
   }
 
   let created = 0;
@@ -218,6 +235,12 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
 
       const gateway = PAYMENT_LABEL[sale.payment_method ?? ''] ?? sale.payment_method ?? 'Tienda';
       const seller = sale.seller_employee_id ? sellerNames.get(sale.seller_employee_id) ?? null : null;
+      const origin = sale.exchange_return_id ? exchangeOrigins.get(sale.exchange_return_id) ?? null : null;
+      const exchangeNote = sale.exchange_return_id
+        ? `${EXCHANGE_TAG} del ticket ${origin?.sale_number ?? '¿?'}${origin?.shopify_order_name ? ` (pedido ${origin.shopify_order_name})` : ''}`
+        : null;
+      const attributes = posOrderAttributes(sale.sale_number, seller);
+      if (origin) attributes.push({ key: 'Cambio de', value: origin.sale_number });
       const order: Record<string, unknown> = {
         currency,
         lineItems,
@@ -227,23 +250,32 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
         processedAt: sale.created_at,
         sourceIdentifier: sale.id,
         // El número de ticket va como etiqueta para buscar el pedido con el código de barras.
-        tags: [POS_TAG, 'Venta en tienda', ...posTicketTags(sale.sale_number, seller)],
-        customAttributes: posOrderAttributes(sale.sale_number, seller),
+        tags: [POS_TAG, 'Venta en tienda', ...(sale.exchange_return_id ? [EXCHANGE_TAG] : []), ...posTicketTags(sale.sale_number, seller)],
+        customAttributes: attributes,
         note: [
           `Venta en tienda Pymova ${sale.sale_number}`,
           seller ? `Atendido por ${seller}` : null,
-          sale.notes,
+          exchangeNote ?? sale.notes,
         ].filter(Boolean).join(' — '),
       };
       // Lo pagado con vale de tienda va como cobro aparte; el resto, con el método de la venta
       // o, en un pago mixto, un cobro por forma de pago (primero la tarjeta).
       // Una venta de 0 € va sin cobros: queda como pagada solo con financialStatus.
-      const mixed = sale.payment_method === 'mixed'
+      // Un cambio de talla: el valor devuelto con las pasarelas del ticket original y la diferencia
+      // cobrada con la suya (nunca la forma «exchange», que en Shopify no existe).
+      const exchangeParts = sale.exchange_return_id
+        ? exchangeSaleTransactions(sale.exchange_allocation, paymentsBySale.get(sale.id) ?? [])
+        : null;
+      const mixed = exchangeParts ?? (sale.payment_method === 'mixed'
         ? (paymentsBySale.get(sale.id) ?? [])
           .sort((a, b) => Number(b.method === 'card') - Number(a.method === 'card'))
           .map((p) => ({ gateway: PAYMENT_LABEL[p.method] ?? p.method, amount: p.amount }))
-        : null;
-      if (sale.payment_method === 'mixed' && !mixed?.length) throw new Error('Faltan las formas de pago de la venta mixta');
+        : null);
+      if (!exchangeParts && sale.payment_method === 'mixed' && !mixed?.length) throw new Error('Faltan las formas de pago de la venta mixta');
+      if (exchangeParts && Number(sale.total) > 0 && !exchangeParts.length) throw new Error('Falta el reparto del cambio de talla');
+      if (exchangeParts && !exchangePartsMatch(exchangeParts, Number(sale.total))) {
+        throw new Error(`Los cobros del cambio de talla no suman el total de la venta (${Number(sale.total).toFixed(2)} €)`);
+      }
       const transactions = posSaleTransactions(Number(sale.total), Number(sale.voucher_amount ?? 0), mixed ?? gateway);
       if (transactions.length > 0) {
         order.transactions = transactions.map((t) => ({

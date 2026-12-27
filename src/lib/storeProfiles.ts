@@ -131,6 +131,8 @@ export const PAYMENT_LABELS: Record<string, string> = {
   store_credit: 'Vale',
   mixed: 'Mixto',
   gift_card: 'Tarjeta regalo',
+  // 0070: lo que paga la talla nueva con el valor del par devuelto (no es dinero).
+  exchange: 'Cambio',
   other: 'Otro',
 };
 
