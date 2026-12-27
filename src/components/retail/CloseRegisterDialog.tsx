@@ -14,6 +14,7 @@ import { PAYMENT_LABELS } from '@/lib/storeProfiles';
 import { salesOutsideRegisterWarning } from '@/lib/cobro';
 import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
+import { useRegisterCorrectionsCount } from '@/hooks/useSaleCorrections';
 
 const fmt = (n: number) => `${n.toFixed(2).replace('.', ',')} €`;
 const toInput = (n: number) => n.toFixed(2).replace('.', ',');
@@ -113,6 +114,8 @@ export function CloseRegisterDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // Corregir ticket (0071): cuántas correcciones se hicieron en esta caja (ya están en las cifras).
+  const corrections = useRegisterCorrectionsCount(open ? session?.id : null).data ?? 0;
   const cashRow = summary.find((s) => s.payment_method === 'cash');
   const cardRow = summary.find((s) => s.payment_method === 'card');
   const expected = useMemo(
@@ -236,6 +239,11 @@ export function CloseRegisterDialog({
                     <span>{r.total_amount === null ? '—' : fmt(Number(r.total_amount))}</span>
                   </div>
                 ))
+              )}
+              {corrections > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Correcciones en esta caja: {corrections} (ya incluidas). Se ven en el Historial con «Solo corregidos».
+                </p>
               )}
             </div>
             <div className="space-y-1 rounded-lg border p-3">

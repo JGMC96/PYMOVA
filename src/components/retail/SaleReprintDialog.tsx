@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { supabase } from '@/integrations/supabase/client';
 import { useTicketConfig } from '@/hooks/useTicketConfig';
-import { exchangeTicketDoc, saleTicketDoc, type StoredExchangeReturn, type StoredSaleRow } from '@/lib/saleTicket';
+import { correctedLabel, exchangeTicketDoc, saleTicketDoc, type StoredExchangeReturn, type StoredSaleRow } from '@/lib/saleTicket';
 import { printGiftTicket, printTicket, type TicketDoc } from '@/lib/ticket';
 import { TicketPreview } from './TicketPreview';
 import { useSaleInvoices } from '@/hooks/useInvoiceTicket';
@@ -48,6 +48,16 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
           balanceLeft: p.gift_card_charges?.balance_after ?? null,
         }));
       }
+      // Corregir ticket (0071): el reimpreso dice que se corrigió, para no confundirlo con el original.
+      const { data: lastCorrection } = await supabase
+        .from('sale_corrections' as never)
+        .select('created_at')
+        .eq('sale_id', saleId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      const correctedAt = ((lastCorrection ?? []) as unknown as { created_at: string }[])[0]?.created_at ?? null;
+      const withCorrection = (d: TicketDoc): TicketDoc =>
+        correctedAt ? { ...d, duplicateLabel: d.duplicateLabel ?? correctedLabel(correctedAt) } : d;
       let cashier: string | null = null;
       if (row.seller_employee_id) {
         const { data: name } = await supabase.rpc('employee_display_name' as never, { _employee_id: row.seller_employee_id } as never);
@@ -61,11 +71,11 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
           .eq('id', row.exchange_return_id)
           .maybeSingle();
         if (!cancelled && ret) {
-          setDoc(exchangeTicketDoc(row, ret as unknown as StoredExchangeReturn, taxRate, cashier));
+          setDoc(withCorrection(exchangeTicketDoc(row, ret as unknown as StoredExchangeReturn, taxRate, cashier)));
           return;
         }
       }
-      if (!cancelled) setDoc(saleTicketDoc(row, taxRate, cashier));
+      if (!cancelled) setDoc(withCorrection(saleTicketDoc(row, taxRate, cashier)));
     })();
     return () => {
       cancelled = true;

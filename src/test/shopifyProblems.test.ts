@@ -28,6 +28,10 @@ describe('problemsSummary', () => {
     );
   });
 
+  it('un pago corregido sin anotar en su pedido (0071) también cuenta', () => {
+    expect(problemsSummary([p('correccion')])).toBe('1 pago corregido no se ha procesado en Shopify');
+  });
+
   it('las devoluciones sin sumar en Stockagile se cuentan aparte', () => {
     expect(problemsSummary([p('stockagile')])).toBe('1 devolución sin sumar en Stockagile');
     expect(problemsSummary([p('stockagile'), p('stockagile'), p('venta')])).toBe(

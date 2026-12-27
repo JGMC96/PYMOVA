@@ -1,6 +1,7 @@
 // Envíos a Shopify que no han salido (get_shopify_problems): textos y recuentos para la UI.
 
-export type ShopifyProblemKind = 'venta' | 'devolucion' | 'stock' | 'aviso' | 'stockagile';
+/** correccion (0071): la nota «Pago corregido» de un ticket corregido, en su pedido de Shopify. */
+export type ShopifyProblemKind = 'venta' | 'devolucion' | 'stock' | 'aviso' | 'stockagile' | 'correccion';
 export type ShopifyProblemState = 'failed' | 'retrying' | 'waiting';
 
 export interface ShopifyProblem {
@@ -19,6 +20,7 @@ export const KIND_LABEL: Record<ShopifyProblemKind, string> = {
   stock: 'Stock',
   aviso: 'Aviso de Shopify',
   stockagile: 'Stock en Stockagile',
+  correccion: 'Pago corregido',
 };
 
 export const STATE_LABEL: Record<ShopifyProblemState, string> = {
@@ -42,6 +44,7 @@ export function problemsSummary(problems: ShopifyProblem[]): string | null {
     [count('devolucion'), 'devolución', 'devoluciones'],
     [count('stock'), 'cambio de stock', 'cambios de stock'],
     [count('aviso'), 'aviso de Shopify', 'avisos de Shopify'],
+    [count('correccion'), 'pago corregido', 'pagos corregidos'],
   ]
     .filter(([n]) => (n as number) > 0)
     .map(([n, one, many]) => `${n} ${(n as number) === 1 ? one : many}`);

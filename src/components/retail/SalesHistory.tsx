@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import {
-  ArrowLeftRight, Receipt, CreditCard, Banknote, FileText, Gift, Mail, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, UserRoundPen, X,
+  ArrowLeftRight, Receipt, CreditCard, Banknote, FileText, Gift, Mail, PencilLine, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
@@ -29,7 +29,8 @@ import { SaleReprintDialog } from './SaleReprintDialog';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { ReassignSellerDialog } from './ReassignSellerDialog';
+import { CorrectSaleDialog, type SaleToCorrect } from './CorrectSaleDialog';
+import { useCorrectedSales } from '@/hooks/useSaleCorrections';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useSellerSession } from '@/contexts/SellerSessionContext';
 import { useRoleAccess } from '@/hooks/useRoleAccess';
@@ -66,7 +67,9 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
   const queryClient = useQueryClient();
   const { isAdmin } = useRoleAccess('admin');
   const [sellerFilter, setSellerFilter] = useState(ALL_SELLERS);
-  const [reassign, setReassign] = useState<{ id: string; number: string; sellerEmployeeId: string | null } | null>(null);
+  /** Corregir ticket (0071): forma de pago, vendedor, cliente y notas. Sustituye a «Cambiar vendedor». */
+  const [correct, setCorrect] = useState<SaleToCorrect | null>(null);
+  const [onlyCorrected, setOnlyCorrected] = useState(false);
   const [emailFor, setEmailFor] = useState<{ id: string; number: string } | null>(null);
   const [reprintId, setReprintId] = useState<string | null>(null);
   const closeReprint = useCallback(() => setReprintId(null), []);
@@ -74,7 +77,7 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
 
   // Mientras se escribe, se filtran las ventas cargadas; con Intro (lo que manda el
   // lector de códigos de barras) se busca el ticket exacto, aunque sea antiguo.
-  const visibleSales = useMemo(() => {
+  const filteredSales = useMemo(() => {
     if (found) return [found];
     const bySeller =
       sellerFilter === ALL_SELLERS
@@ -85,6 +88,12 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
     const code = normalizeTicketCode(q);
     return bySeller.filter((s) => s.sale_number.includes(q) || (code !== null && s.sale_number === code));
   }, [sales, query, found, sellerFilter]);
+  // Tickets corregidos (0071): etiqueta «Corregido» y filtro.
+  const corrected = useCorrectedSales(filteredSales.map((s) => s.id)).data;
+  const visibleSales = useMemo(
+    () => (onlyCorrected && !found ? filteredSales.filter((s) => corrected?.has(s.id)) : filteredSales),
+    [filteredSales, onlyCorrected, corrected, found],
+  );
 
   // Primero en PYMOVA (VTA-…, DEV-…); si no está o es un número de Stockagile (VT…), allí.
   const searchTicket = async () => {
@@ -263,6 +272,15 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
             </button>
           )}
         </div>
+        <Button
+          variant={onlyCorrected ? 'secondary' : 'outline'}
+          onClick={() => setOnlyCorrected((v) => !v)}
+          aria-pressed={onlyCorrected}
+          title="Ver solo los tickets corregidos"
+        >
+          <PencilLine className="w-4 h-4 mr-2" />
+          Solo corregidos
+        </Button>
         {employees.length > 0 && (
           <Select value={sellerFilter} onValueChange={setSellerFilter}>
             <SelectTrigger className="sm:w-56" aria-label="Filtrar por vendedor">
@@ -290,9 +308,11 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
             <p>
               {foundElsewhere
                 ? 'No es un ticket de PYMOVA: está en «Ventas de la tienda en Stockagile», más abajo.'
-                : query
-                  ? 'Ningún ticket coincide. Pulsa Intro para buscarlo entre todos.'
-                  : 'No hay ventas registradas'}
+                : onlyCorrected
+                  ? 'Ningún ticket de la lista está corregido.'
+                  : query
+                    ? 'Ningún ticket coincide. Pulsa Intro para buscarlo entre todos.'
+                    : 'No hay ventas registradas'}
             </p>
           </div>
         ) : (
@@ -342,6 +362,15 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
                             </DropdownMenuContent>
                           </DropdownMenu>
                         )}
+                        {corrected?.has(sale.id) && (
+                          <Badge
+                            variant="outline"
+                            className="text-xs"
+                            title={`Corregido el ${format(new Date(corrected.get(sale.id) as string), 'dd/MM/yyyy HH:mm', { locale: es })}`}
+                          >
+                            Corregido
+                          </Badge>
+                        )}
                         {invoice && (
                           <button
                             type="button"
@@ -374,19 +403,15 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1">
-                        {isAdmin && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() =>
-                              setReassign({ id: sale.id, number: sale.sale_number, sellerEmployeeId: sale.seller_employee_id ?? null })
-                            }
-                            aria-label="Cambiar vendedor"
-                            title="Cambiar vendedor"
-                          >
-                            <UserRoundPen className="w-4 h-4" />
-                          </Button>
-                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setCorrect({ ...(sale as unknown as SaleToCorrect), client_name: sale.client_id ? sale.client_name : null })}
+                          aria-label="Corregir ticket"
+                          title="Corregir forma de pago, vendedor, cliente o notas"
+                        >
+                          <PencilLine className="w-4 h-4" />
+                        </Button>
                         <Button
                           variant="ghost"
                           size="sm"
@@ -463,11 +488,23 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
         )}
       </CardContent>
 
-      <ReassignSellerDialog
-        open={!!reassign}
-        onOpenChange={(open) => !open && setReassign(null)}
-        sale={reassign}
-        onCompleted={() => refreshSales()}
+      <CorrectSaleDialog
+        sale={correct}
+        invoiced={!!(correct && saleInvoices?.get(correct.id))}
+        onClose={() => setCorrect(null)}
+        onCorrected={() => refreshSales()}
+        onReprint={(id) => {
+          setCorrect(null);
+          setReprintId(id);
+        }}
+        onReturn={() => {
+          if (correct) setSelectedSale({ id: correct.id, number: correct.sale_number });
+          setCorrect(null);
+        }}
+        onExchange={() => {
+          if (correct) setExchangeSale({ id: correct.id, number: correct.sale_number });
+          setCorrect(null);
+        }}
       />
       <ReturnDialog
         open={!!selectedSale}
