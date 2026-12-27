@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { asAnon, asUser, createTestDb, createUser, RLS_DB_URL, type Sql, type TestDb } from './harness';
+import { asAnon, asUser, createTestDb, createUser, openRegister, RLS_DB_URL, type Sql, type TestDb } from './harness';
 
 const DENEGADO = { code: '42501' };
 const IVA = 21;
@@ -60,6 +60,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · precio anterior de Shopify', () => {
     staff = await createUser(sql, 'staff@ejemplo.test');
     const [b] = await asUser(sql, owner, (tx) => tx<{ id: string }[]>`SELECT public.create_business('Tienda', null) AS id`);
     negocio = b.id;
+    await openRegister(sql, negocio);
     await sql`INSERT INTO business_members (business_id, user_id, role, is_active) VALUES (${negocio}, ${staff}, 'staff', true)`;
     const [p] = await sql<{ id: string }[]>`
       INSERT INTO products (business_id, name, price, track_inventory, stock_quantity) VALUES (${negocio}, 'Botín Cannes Chocolate', 143.2, true, 0) RETURNING id`;

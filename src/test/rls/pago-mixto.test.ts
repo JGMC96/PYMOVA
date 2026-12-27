@@ -69,13 +69,15 @@ describe.skipIf(!RLS_DB_URL)('RLS · pago mixto', () => {
     await db?.drop();
   });
 
-  it('sin caja abierta: con tarjeta sí, con una parte en efectivo no', async () => {
-    const v = await vender({ pagos: [{ method: 'card', amount: 129 }] });
-    expect((await venta(v)).payment_method).toBe('card');
+  it('sin caja abierta no se vende, ni con tarjeta ni mixto (0069); con caja, la tarjeta va a ella', async () => {
+    await expect(vender({ pagos: [{ method: 'card', amount: 129 }] }))
+      .rejects.toMatchObject({ ...NO_VALIDO, message: expect.stringContaining('La caja está cerrada') });
     await expect(vender({ pagos: [{ method: 'card', amount: 79 }, { method: 'cash', amount: 50 }] }))
-      .rejects.toMatchObject({ ...NO_VALIDO, message: expect.stringContaining('Abre la caja') });
+      .rejects.toMatchObject({ ...NO_VALIDO, message: expect.stringContaining('La caja está cerrada') });
     const [c] = await asUser(sql, owner, (tx) => tx<{ id: string }[]>`SELECT public.open_register_session(${negocio}, 100) AS id`);
     caja = c.id;
+    const v = await vender({ pagos: [{ method: 'card', amount: 129 }] });
+    expect((await venta(v)).payment_method).toBe('card');
   });
 
   it('venta mixta: dos líneas, «mixed» y el cambio solo sobre el efectivo', async () => {
@@ -128,17 +130,17 @@ describe.skipIf(!RLS_DB_URL)('RLS · pago mixto', () => {
   });
 
   it('la caja solo espera la parte en efectivo, en el resumen y por vendedor', async () => {
-    // En esta caja: mixta (50 efectivo + 79 tarjeta), efectivo 129, tarjeta 129, mixta con vale (40 + 60 + vale 29).
+    // En esta caja: tarjeta 129, mixta (50 efectivo + 79 tarjeta), efectivo 129, tarjeta 129, mixta con vale (40 + 60 + vale 29).
     const resumen = await asUser(sql, owner, (tx) => tx<{ payment_method: string; sales_count: string; total_amount: number }[]>`
       SELECT payment_method, sales_count, total_amount::float AS total_amount FROM public.get_register_summary(${caja}) ORDER BY 1`);
     expect(resumen.map((r) => [r.payment_method, Number(r.sales_count), r.total_amount])).toEqual([
-      ['card', 3, 79 + 129 + 60],
+      ['card', 4, 129 + 79 + 129 + 60],
       ['cash', 3, 50 + 129 + 40],
       ['store_credit', 1, 29],
     ]);
     const porVendedor = await asUser(sql, owner, (tx) => tx<{ sales_count: string; cash_total: number }[]>`
       SELECT sales_count, cash_total::float AS cash_total FROM public.get_register_seller_summary(${caja})`);
-    expect(porVendedor.reduce((s, r) => s + Number(r.sales_count), 0)).toBe(4);
+    expect(porVendedor.reduce((s, r) => s + Number(r.sales_count), 0)).toBe(5);
     expect(porVendedor.reduce((s, r) => s + r.cash_total, 0)).toBe(219);
     // Cierre: 100 de fondo + 219 en efectivo.
     await asUser(sql, owner, (tx) => tx`SELECT public.close_register_session(${caja}, 319, null)`);
@@ -163,7 +165,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · pago mixto', () => {
     const porForma = Object.fromEntries(r.j.by_payment.map((p) => [p.m, Number(p.cur_sales)]));
     expect(porForma).toMatchObject({ card: 129 + 79 + 129 + 60, cash: 50 + 129 + 40, store_credit: 29 });
     expect(porForma.mixed).toBeUndefined();
-    // 5 ventas: tarjeta sin caja, mixta, efectivo, tarjeta y mixta con vale.
+    // 5 ventas: tarjeta, mixta, efectivo, tarjeta y mixta con vale.
     expect(Number(r.j.current.sales_count)).toBe(5);
     const veces = Object.fromEntries(r.j.by_payment.map((p) => [p.m, Number(p.cur_count)]));
     expect(veces).toMatchObject({ card: 4, cash: 3, store_credit: 1 });

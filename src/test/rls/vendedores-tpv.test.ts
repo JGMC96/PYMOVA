@@ -6,7 +6,7 @@
 // 0028: con dependientes con PIN no se vende ni se devuelve sin sesión de vendedor;
 // la sesión dura 3 horas; cada uno puede cambiar su PIN con el actual.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { asAnon, asUser, createTestDb, createUser, RLS_DB_URL, type Sql, type TestDb } from './harness';
+import { asAnon, asUser, createTestDb, createUser, openRegister, RLS_DB_URL, type Sql, type TestDb } from './harness';
 
 const PERMISO_DENEGADO = { code: '42501' };
 const IVA = 21;
@@ -177,6 +177,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · vendedores en el TPV', () => {
   it('en un negocio sin dependientes con PIN se sigue vendiendo sin sesión, a nombre de la cuenta', async () => {
     const duena = await createUser(sql, 'duena-sin-pin@ejemplo.test');
     const [b] = await asUser(sql, duena, (tx) => tx<{ id: string }[]>`SELECT public.create_business('Sin PIN', null) AS id`);
+    await openRegister(sql, b.id);
     const [p] = await sql<{ id: string }[]>`
       INSERT INTO products (business_id, name, price, stock_quantity, track_inventory) VALUES (${b.id}, 'Calcetín', 6, 10, true) RETURNING id`;
     const [e] = await asUser(sql, duena, (tx) => tx<{ id: string }[]>`SELECT public.ensure_hr_employee(${b.id}) AS id`);

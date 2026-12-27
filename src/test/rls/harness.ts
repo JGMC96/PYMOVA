@@ -107,3 +107,14 @@ export const asAnon = <T>(sql: Sql, fn: (tx: Tx) => Promise<T>) => asRole(sql, '
 
 /** Como las edge functions con el rol de servicio (sin usuario). */
 export const asService = <T>(sql: Sql, fn: (tx: Tx) => Promise<T>) => asRole(sql, 'service_role', null, fn);
+
+/**
+ * 0069: sin caja abierta no se vende. Abre una caja del negocio por debajo de RLS, solo para
+ * preparar datos en los tests que venden; la apertura de verdad es open_register_session.
+ */
+export async function openRegister(sql: Sql, businessId: string, openingAmount = 0): Promise<string> {
+  const [c] = await sql<{ id: string }[]>`
+    INSERT INTO cash_register_sessions (business_id, status, opening_amount)
+    VALUES (${businessId}, 'open', ${openingAmount}) RETURNING id`;
+  return c.id;
+}

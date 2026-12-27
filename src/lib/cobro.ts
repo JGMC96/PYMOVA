@@ -113,3 +113,20 @@ export function salesOutsideRegisterWarning(
     ? `Hay 1 venta de hoy fuera de la caja${amount}. No entra en este cierre: la tienes en el Historial.`
     : `Hay ${sales.length} ventas de hoy fuera de la caja${amount}. No entran en este cierre: las tienes en el Historial.`;
 }
+
+/** Reembolsos que necesitan la caja abierta (0069): los que salen del cajón, del datáfono o vuelven a la tarjeta regalo. */
+const REFUNDS_WITH_REGISTER: Record<string, string> = {
+  cash: 'en efectivo',
+  card: 'a tarjeta',
+  gift_card: 'a la tarjeta regalo',
+};
+
+/** ¿Esta forma de reembolso necesita la caja abierta? El vale de tienda y la transferencia, no. */
+export function refundNeedsRegister(method: string | null | undefined): boolean {
+  return !!method && method in REFUNDS_WITH_REGISTER;
+}
+
+/** «Para devolver a tarjeta hay que abrir la caja.» */
+export function refundRegisterClosedMessage(method: string): string {
+  return `Para devolver ${REFUNDS_WITH_REGISTER[method] ?? 'el dinero'} hay que abrir la caja.`;
+}
