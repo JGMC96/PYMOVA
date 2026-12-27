@@ -7,7 +7,7 @@ import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
-  EXCHANGE_TAG, findRefundLine, planExchangeRefundTransactions, planRefundTransactions, posRefundInput,
+  EXCHANGE_TAG, exchangePartsMatch, findRefundLine, planExchangeRefundTransactions, planRefundTransactions, posRefundInput,
   refundAmountForReturn, shopifyTag, type ExchangeAllocationEntry, type ShopifyOrderTransaction,
 } from '../_shared/shopify-core.ts';
 import { sellerFirstName } from '../_shared/seller-name.ts';
@@ -172,6 +172,9 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
       const preferred = REFUND_GATEWAY[ret.refund_method ?? ''] ?? null;
       let plan: { parentId: string; gateway: string; amount: number }[] = [];
       if (amount > 0 && ret.exchange_allocation?.length) {
+        if (!exchangePartsMatch(ret.exchange_allocation, amount)) {
+          throw new IntegrityError(`El reparto guardado del cambio no suma el importe de la devolución (${amount.toFixed(2)} €)`);
+        }
         try {
           plan = planExchangeRefundTransactions(data.order.transactions, ret.exchange_allocation);
         } catch (planError) {

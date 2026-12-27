@@ -15,7 +15,7 @@ import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
-  EXCHANGE_TAG, exchangeSaleTransactions, POS_PAYMENT_GATEWAY, posLineTaxes, posOrderAttributes, posOrderSearchQuery,
+  EXCHANGE_TAG, exchangePartsMatch, exchangeSaleTransactions, POS_PAYMENT_GATEWAY, posLineTaxes, posOrderAttributes, posOrderSearchQuery,
   posSaleTransactions, posTicketTags, POS_TAX_TITLE, type ExchangeAllocationEntry,
 } from '../_shared/shopify-core.ts';
 import { sellerFirstName } from '../_shared/seller-name.ts';
@@ -273,6 +273,9 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
         : null);
       if (!exchangeParts && sale.payment_method === 'mixed' && !mixed?.length) throw new Error('Faltan las formas de pago de la venta mixta');
       if (exchangeParts && Number(sale.total) > 0 && !exchangeParts.length) throw new Error('Falta el reparto del cambio de talla');
+      if (exchangeParts && !exchangePartsMatch(exchangeParts, Number(sale.total))) {
+        throw new Error(`Los cobros del cambio de talla no suman el total de la venta (${Number(sale.total).toFixed(2)} €)`);
+      }
       const transactions = posSaleTransactions(Number(sale.total), Number(sale.voucher_amount ?? 0), mixed ?? gateway);
       if (transactions.length > 0) {
         order.transactions = transactions.map((t) => ({

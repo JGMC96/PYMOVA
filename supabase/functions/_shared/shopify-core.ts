@@ -1219,6 +1219,16 @@ export function exchangeSaleTransactions(
 }
 
 /**
+ * ¿Suman las partes de un cambio el importe esperado (con 1 céntimo de margen)? Si no, el pedido
+ * nuevo quedaría pagado a medias o el reembolso no cuadraría: mejor parar con un error claro
+ * (revisión de Shopify de la #118).
+ */
+export function exchangePartsMatch(parts: { amount: number | string }[] | null | undefined, expected: number): boolean {
+  const total = (parts ?? []).reduce((sum, p) => sum + cents(p.amount), 0);
+  return Math.abs(total - cents(expected)) <= 1;
+}
+
+/**
  * Reembolso de la devolución de un cambio: plan fijo. Cada parte del reparto guardado va contra
  * los cobros de su misma pasarela en el pedido original, sin pasar de lo que le queda a cada uno.
  * Si alguna parte no cabe, lanza un error claro y no reparte de otra forma (revisión de Shopify,

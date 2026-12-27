@@ -3,8 +3,7 @@
 // del reembolso repone stock: lo mueve la cola de envíos.
 import { describe, expect, it } from 'vitest';
 import {
-  EXCHANGE_TAG, exchangeSaleTransactions, planExchangeRefundTransactions, posRefundInput, type ShopifyOrderTransaction,
-} from '../../supabase/functions/_shared/shopify-core';
+  EXCHANGE_TAG, exchangeSaleTransactions, planExchangeRefundTransactions, posRefundInput, type ShopifyOrderTransaction, exchangePartsMatch} from '../../supabase/functions/_shared/shopify-core';
 import { sellerFirstName } from '../../supabase/functions/_shared/seller-name';
 
 const cobro = (id: string, gateway: string, amount: number): ShopifyOrderTransaction => ({
@@ -69,6 +68,20 @@ describe('reembolso de la devolución de un cambio', () => {
   it('ignora los cobros fallidos', () => {
     const tx = [{ ...cobro('x', 'Tarjeta', 100), status: 'FAILURE' }, cobro('t', 'Tarjeta', 100)];
     expect(planExchangeRefundTransactions(tx, [{ method: 'card', amount: 100 }])).toEqual([{ parentId: 't', gateway: 'Tarjeta', amount: 100 }]);
+  });
+});
+
+describe('comprobación de las partes de un cambio', () => {
+  it('acepta las partes que suman el total, con un céntimo de margen', () => {
+    expect(exchangePartsMatch([{ amount: 70 }, { amount: '50.00' }], 120)).toBe(true);
+    expect(exchangePartsMatch([{ amount: 33.33 }, { amount: 33.33 }, { amount: 33.33 }], 100)).toBe(true);
+  });
+
+  it('rechaza las partes que no suman el total', () => {
+    expect(exchangePartsMatch([{ amount: 70 }], 120)).toBe(false);
+    expect(exchangePartsMatch([{ amount: 100 }, { amount: 30 }], 120)).toBe(false);
+    expect(exchangePartsMatch(null, 20)).toBe(false);
+    expect(exchangePartsMatch([], 0)).toBe(true);
   });
 });
 
