@@ -10,13 +10,17 @@
 // La venta de un cambio de talla (0070) es un pedido más: el valor del par devuelto va con las
 // pasarelas del ticket original (reparto guardado en exchange_allocation) y lleva la etiqueta
 // «Cambio de talla» y el ticket y el pedido de origen en la nota.
+// Corregir ticket (0071): después de las ventas, avisa en el pedido de cada forma de pago corregida
+// (etiqueta «Pago corregido» y una línea en la nota). Los cobros del pedido no se tocan.
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
-  EXCHANGE_TAG, exchangePartsMatch, exchangeSaleTransactions, POS_PAYMENT_GATEWAY, posLineTaxes, posOrderAttributes, posOrderSearchQuery,
-  posSaleTransactions, posTicketTags, POS_TAX_TITLE, type ExchangeAllocationEntry,
+  appendCorrectionNote, correctionMarker, EXCHANGE_TAG, exchangePartsMatch, exchangeSaleTransactions, expectedSaleTransactions,
+  orderPaymentsMatch, PAYMENT_CORRECTED_TAG, paymentCorrectionNoteLine, POS_PAYMENT_GATEWAY, posLineTaxes, posOrderAttributes,
+  posOrderSearchQuery, posSaleTransactions, posTicketTags, POS_TAX_TITLE, type ExchangeAllocationEntry, type PaymentCorrectionValue,
+  type ShopifyOrderTransaction,
 } from '../_shared/shopify-core.ts';
 import { sellerFirstName } from '../_shared/seller-name.ts';
 import { consumeTicket, hasTicket } from '../_shared/scheduled-ticket.ts';
@@ -51,7 +55,52 @@ const ORDER_BY_SOURCE = `
   }
 `;
 
+const ORDER_PAYMENTS = `
+  query PosOrderPayments($id: ID!) {
+    order(id: $id) {
+      id
+      note
+      transactions(first: 50) { id kind status gateway amountSet { shopMoney { amount } } parentTransaction { id } }
+    }
+  }
+`;
+
+const ORDER_NOTE_UPDATE = `
+  mutation PosOrderNote($input: OrderInput!) {
+    orderUpdate(input: $input) {
+      order { id }
+      userErrors { field message }
+    }
+  }
+`;
+
+const TAGS_ADD = `
+  mutation PosOrderTags($id: ID!, $tags: [String!]!) {
+    tagsAdd(id: $id, tags: $tags) {
+      userErrors { field message }
+    }
+  }
+`;
+
 const PAYMENT_LABEL = POS_PAYMENT_GATEWAY;
+
+type PosConnection = {
+  pos_orders_enabled: boolean;
+  pos_orders_since: string | null;
+  default_location_gid: string | null;
+};
+
+interface CorrectionRow {
+  id: string;
+  sale_id: string;
+  sale_number: string;
+  order_gid: string;
+  old_value: PaymentCorrectionValue | null;
+  new_value: PaymentCorrectionValue | null;
+  reason: string | null;
+  created_at: string;
+  attempts: number;
+}
 
 interface SaleRow {
   id: string;
@@ -90,17 +139,128 @@ async function markDone(admin: SupabaseClient, sale: SaleRow, order: { id: strin
   if (error) throw new Error(`Pedido ${order.name} creado en Shopify, pero no se pudo guardar: ${error.message}`);
 }
 
-/** Envía a Shopify las ventas pendientes de un negocio. */
+/**
+ * Avisa en Shopify de las formas de pago corregidas (0071). Por cada corrección reclamada: si los
+ * cobros del pedido ya cuadran con la forma de pago actual de la venta, no hace falta aviso
+ * (not_needed); si no, etiqueta «Pago corregido» y una línea en la nota con su marca (si la nota
+ * ya la lleva, no se repite). Si falla, se reintenta hasta 5 veces y queda en los problemas.
+ */
+async function sendCorrectionNotes(admin: SupabaseClient, businessId: string): Promise<Record<string, number>> {
+  const { data: claimed, error: claimError } = await admin.rpc('claim_sale_correction_notes', {
+    _business_id: businessId,
+    _limit: BATCH_SIZE,
+  });
+  if (claimError) throw claimError;
+  const rows = (claimed ?? []) as CorrectionRow[];
+  if (rows.length === 0) return { notes_done: 0, notes_not_needed: 0, notes_failed: 0 };
+
+  // La forma de pago actual de cada venta, para ver si el pedido ya cuadra.
+  const saleIds = [...new Set(rows.map((r) => r.sale_id))];
+  const { data: salesData, error: salesError } = await admin
+    .from('sales').select('id, total, voucher_amount').in('id', saleIds);
+  if (salesError) throw salesError;
+  const { data: paysData, error: paysError } = await admin
+    .from('sale_payments').select('sale_id, method, amount').in('sale_id', saleIds);
+  if (paysError) throw paysError;
+  const saleById = new Map(((salesData ?? []) as { id: string; total: number; voucher_amount: number | null }[]).map((s) => [s.id, s]));
+  const paymentsBySale = new Map<string, { method: string; amount: number }[]>();
+  for (const p of (paysData ?? []) as { sale_id: string; method: string; amount: number }[]) {
+    paymentsBySale.set(p.sale_id, [...(paymentsBySale.get(p.sale_id) ?? []), { method: p.method, amount: Number(p.amount) }]);
+  }
+
+  let done = 0;
+  let notNeeded = 0;
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      const sale = saleById.get(row.sale_id);
+      if (!sale) throw new Error('La venta ya no existe');
+      const data = await shopifyGraphql<{
+        order: { id: string; note: string | null; transactions: ShopifyOrderTransaction[] } | null;
+      }>(ORDER_PAYMENTS, { id: row.order_gid }, { requiredScopes: ['read_orders'] });
+      if (!data.order) throw new Error('El pedido ya no existe en Shopify');
+
+      const expected = expectedSaleTransactions(Number(sale.total), Number(sale.voucher_amount ?? 0), paymentsBySale.get(row.sale_id) ?? []);
+      if (orderPaymentsMatch(data.order.transactions, expected)) {
+        await admin.from('sale_corrections').update({
+          shopify_note_status: 'not_needed', shopify_note_error: null, shopify_note_claimed_at: null,
+        }).eq('id', row.id);
+        notNeeded++;
+        continue;
+      }
+
+      const tagged = await shopifyGraphql<{ tagsAdd: { userErrors: { message: string }[] } }>(
+        TAGS_ADD, { id: row.order_gid, tags: [PAYMENT_CORRECTED_TAG] }, { requiredScopes: ['write_orders'] },
+      );
+      const tagErrors = tagged.tagsAdd?.userErrors ?? [];
+      if (tagErrors.length) throw new Error(tagErrors.map((e) => e.message).join('; '));
+
+      const marker = correctionMarker(row.id);
+      const note = appendCorrectionNote(data.order.note, paymentCorrectionNoteLine({
+        correctionId: row.id,
+        saleNumber: row.sale_number,
+        oldValue: row.old_value,
+        newValue: row.new_value,
+        correctedAt: row.created_at,
+        reason: row.reason,
+      }), marker);
+      if (note !== null) {
+        const updated = await shopifyGraphql<{ orderUpdate: { userErrors: { message: string }[] } }>(
+          ORDER_NOTE_UPDATE, { input: { id: row.order_gid, note } }, { requiredScopes: ['write_orders'] },
+        );
+        const noteErrors = updated.orderUpdate?.userErrors ?? [];
+        if (noteErrors.length) throw new Error(noteErrors.map((e) => e.message).join('; '));
+      }
+
+      await admin.from('sale_corrections').update({
+        shopify_note_status: 'done', shopify_note_error: null, shopify_note_claimed_at: null,
+        shopify_note_attempts: row.attempts + 1,
+      }).eq('id', row.id);
+      done++;
+    } catch (error) {
+      const attempts = row.attempts + 1;
+      await admin.from('sale_corrections').update({
+        shopify_note_status: attempts >= MAX_ATTEMPTS ? 'failed' : 'pending',
+        shopify_note_error: error instanceof Error ? error.message : 'Error desconocido',
+        shopify_note_attempts: attempts,
+        shopify_note_claimed_at: null,
+      }).eq('id', row.id);
+      failed++;
+    }
+  }
+  return { notes_done: done, notes_not_needed: notNeeded, notes_failed: failed };
+}
+
+/** Envía a Shopify las ventas pendientes de un negocio y después los avisos de pago corregido. */
 async function processBusiness(admin: SupabaseClient, businessId: string): Promise<Record<string, unknown>> {
   // Solo la conexión de la tienda de este despliegue (S1): un dominio cualquiera no basta.
-  const connection = await storeConnection<{
-    pos_orders_enabled: boolean;
-    pos_orders_since: string | null;
-    default_location_gid: string | null;
-  }>(admin, businessId, getShopDomain(), 'pos_orders_enabled, pos_orders_since, default_location_gid');
+  const connection = await storeConnection<PosConnection>(
+    admin, businessId, getShopDomain(), 'pos_orders_enabled, pos_orders_since, default_location_gid',
+  );
   if (!connection) return { status: 'skipped', reason: 'Sin tienda de Shopify vinculada' };
   if (!connection.pos_orders_enabled) return { status: 'skipped', reason: 'Pedidos de tienda desactivados' };
 
+  // Las ventas primero: un pedido recién creado ya cobra con la forma de pago corregida y su
+  // aviso queda como «no hace falta». Si las ventas fallan, los avisos se intentan igual.
+  let result: Record<string, unknown> = {};
+  let salesError: unknown = null;
+  try {
+    result = await sendSales(admin, businessId, connection);
+  } catch (error) {
+    salesError = error;
+  }
+  let notes: Record<string, unknown>;
+  try {
+    notes = await sendCorrectionNotes(admin, businessId);
+  } catch (error) {
+    notes = { notes_error: error instanceof Error ? error.message : 'Error' };
+  }
+  if (salesError) throw salesError;
+  return { ...result, ...notes };
+}
+
+/** Envía a Shopify las ventas pendientes de un negocio. */
+async function sendSales(admin: SupabaseClient, businessId: string, connection: PosConnection): Promise<Record<string, unknown>> {
   // Reclama las ventas pendientes: dos ejecuciones a la vez nunca cogen la misma.
   const { data: claimed, error: claimError } = await admin.rpc('claim_pos_sales_for_shopify', {
     _business_id: businessId,

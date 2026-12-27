@@ -1286,6 +1286,8 @@ export function posRefundInput(opts: {
   exchangeSaleNumber?: string | null;
   /** Cambio con diferencia a favor del cliente: importe y forma en que se le devolvió. */
   exchangeDifference?: { amount: number; method: string } | null;
+  /** 0071: el reparto fijo no cabía porque el pago se corrigió; se repartió por los cobros del pedido. */
+  paymentCorrectedAt?: string | Date | null;
 }): Record<string, unknown> {
   const exchange = !!opts.exchangeSaleNumber;
   const input: Record<string, unknown> = {
@@ -1300,6 +1302,9 @@ export function posRefundInput(opts: {
       exchange && opts.exchangeDifference && opts.exchangeDifference.amount > 0
         ? `Diferencia de ${opts.exchangeDifference.amount.toFixed(2)} € devuelta en ${(POS_PAYMENT_GATEWAY[opts.exchangeDifference.method] ?? opts.exchangeDifference.method).toLowerCase()}`
         : null,
+      opts.paymentCorrectedAt
+        ? `Reparto según los cobros del pedido (pago corregido el ${madridDate(opts.paymentCorrectedAt).slice(0, 5)})`
+        : null,
       exchange && opts.reason === EXCHANGE_TAG ? null : opts.reason,
     ].filter(Boolean).join(' — '),
     notify: false,
@@ -1311,6 +1316,98 @@ export function posRefundInput(opts: {
     }));
   }
   return input;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Corregir ticket (0071): el pedido de Shopify no cambia sus cobros; se le añade la etiqueta
+// «Pago corregido» y una línea en la nota. Cada línea lleva una marca con la corrección, para que
+// un reintento no la repita.
+
+/** Etiqueta de los pedidos cuya forma de pago se corrigió en PYMOVA. */
+export const PAYMENT_CORRECTED_TAG = 'Pago corregido';
+
+/** Forma de pago guardada en una corrección (old_value / new_value de sale_corrections). */
+export interface PaymentCorrectionValue {
+  method?: string | null;
+  parts?: { method: string; amount: number | string }[] | null;
+}
+
+const euros = (n: number | string) => `${(cents(n) / 100).toFixed(2).replace('.', ',')} €`;
+
+/** «tarjeta 100,00 €» o «tarjeta 100,00 € + efectivo 20,00 €» (la tarjeta primero). */
+export function paymentSummary(value: PaymentCorrectionValue | null | undefined): string {
+  const parts = [...(value?.parts ?? [])]
+    .filter((p) => cents(p.amount) > 0)
+    .sort((a, b) => Number(b.method === 'card') - Number(a.method === 'card'));
+  if (!parts.length) return gatewayOf(value?.method ?? '¿?').toLowerCase();
+  return parts.map((p) => `${gatewayOf(p.method).toLowerCase()} ${euros(p.amount)}`).join(' + ');
+}
+
+/** Marca de una corrección en la nota del pedido: «[C-1a2b3c4d]». */
+export function correctionMarker(correctionId: string): string {
+  return `[C-${correctionId.replace(/-/g, '').slice(0, 8)}]`;
+}
+
+const madridDate = (when: string | Date) =>
+  new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric' })
+    .format(typeof when === 'string' ? new Date(when) : when);
+
+/** Línea de la nota del pedido para una corrección de la forma de pago. */
+export function paymentCorrectionNoteLine(opts: {
+  correctionId: string;
+  saleNumber: string;
+  oldValue: PaymentCorrectionValue | null;
+  newValue: PaymentCorrectionValue | null;
+  correctedAt: string | Date;
+  reason?: string | null;
+}): string {
+  const reason = (opts.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return [
+    `${correctionMarker(opts.correctionId)} Pago corregido en PYMOVA el ${madridDate(opts.correctedAt)} (${opts.saleNumber}):`,
+    `de ${paymentSummary(opts.oldValue)} a ${paymentSummary(opts.newValue)}.`,
+    reason ? `Motivo: ${reason}.` : null,
+    'Los cobros de este pedido no cambian.',
+  ].filter(Boolean).join(' ');
+}
+
+/** Nota con la línea añadida al final, o null si la nota ya lleva esa marca (reintento). */
+export function appendCorrectionNote(currentNote: string | null | undefined, line: string, marker: string): string | null {
+  const note = (currentNote ?? '').trimEnd();
+  if (note.includes(marker)) return null;
+  return note ? `${note}\n${line}` : line;
+}
+
+/**
+ * ¿Cuadran ya los cobros del pedido con la forma de pago actual de la venta? (con 1 céntimo de
+ * margen por pasarela). Si es así, la corrección no necesita aviso: p. ej. se corrigió antes de
+ * que el pedido se creara, o se volvió a la forma original.
+ */
+export function orderPaymentsMatch(
+  transactions: ShopifyOrderTransaction[],
+  expected: { gateway: string; amount: number }[],
+): boolean {
+  const have = mergeByGateway(
+    transactions
+      .filter((t) => t.status === 'SUCCESS' && (t.kind === 'SALE' || t.kind === 'CAPTURE'))
+      .map((t) => ({ gateway: t.gateway, amount: Number(t.amountSet?.shopMoney.amount ?? 0) })),
+  );
+  const want = mergeByGateway(expected);
+  if (have.length !== want.length) return false;
+  const byGateway = new Map(have.map((h) => [h.gateway, cents(h.amount)]));
+  return want.every((w) => byGateway.has(w.gateway) && Math.abs((byGateway.get(w.gateway) ?? 0) - cents(w.amount)) <= 1);
+}
+
+/** Cobros que tendría el pedido con la forma de pago actual de la venta (como al crearlo). */
+export function expectedSaleTransactions(
+  total: number,
+  voucherAmount: number,
+  payments: { method: string; amount: number | string }[],
+): { gateway: string; amount: number }[] {
+  const parts = [...payments]
+    .filter((p) => p.method !== 'exchange')
+    .sort((a, b) => Number(b.method === 'card') - Number(a.method === 'card'))
+    .map((p) => ({ gateway: gatewayOf(p.method), amount: Number(p.amount) }));
+  return posSaleTransactions(total, voucherAmount, parts.length === 1 ? parts[0].gateway : parts);
 }
 
 /** Nivel de inventario (artículo de Shopify en una ubicación) para un envío de stock. */
