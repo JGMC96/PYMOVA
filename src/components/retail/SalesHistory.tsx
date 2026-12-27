@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import {
-  Receipt, CreditCard, Banknote, FileText, Gift, Mail, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, UserRoundPen, X,
+  ArrowLeftRight, Receipt, CreditCard, Banknote, FileText, Gift, Mail, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, UserRoundPen, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
@@ -22,6 +22,7 @@ import {
 import { useRetailSales, type SaleWithClient } from '@/hooks/useRetailSales';
 import { useSaleReturns, type SaleReturn } from '@/hooks/useSaleReturns';
 import { ReturnDialog } from './ReturnDialog';
+import { ExchangeDialog } from './ExchangeDialog';
 import { RefundTicketDialog } from './RefundTicketDialog';
 import { SendReceiptDialog } from './SendReceiptDialog';
 import { SaleReprintDialog } from './SaleReprintDialog';
@@ -130,6 +131,8 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
   const { fetchReturns } = useSaleReturns();
   const [returns, setReturns] = useState<SaleReturn[]>([]);
   const [selectedSale, setSelectedSale] = useState<{ id: string; number: string } | null>(null);
+  /** Cambiar talla en un paso (0070). */
+  const [exchangeSale, setExchangeSale] = useState<{ id: string; number: string } | null>(null);
   // Ticket de abono abierto: recién registrado (se imprime solo) o reimpresión desde la lista.
   const [refundTicket, setRefundTicket] = useState<{ id: string; justCreated: boolean } | null>(null);
 
@@ -172,6 +175,8 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
         return <SplitSquareHorizontal className="w-4 h-4" />;
       case 'gift_card':
         return <Gift className="w-4 h-4" />;
+      case 'exchange':
+        return <ArrowLeftRight className="w-4 h-4" />;
       case 'cash':
       default:
         return <Banknote className="w-4 h-4" />;
@@ -192,6 +197,8 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
         return 'Mixto';
       case 'gift_card':
         return 'Tarjeta regalo';
+      case 'exchange':
+        return 'Cambio de talla';
       default:
         return method || 'N/A';
     }
@@ -430,6 +437,22 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
                           <RotateCcw className="w-4 h-4 mr-2" />
                           Devolver
                         </Button>
+                        {!fullyRefunded && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={!!invoice}
+                            title={
+                              invoice
+                                ? `Tiene la factura ${invoice.invoice_number}: el cambio necesita una factura rectificativa, que aún no se puede hacer desde PYMOVA`
+                                : 'Cambiar por otra talla del mismo modelo'
+                            }
+                            onClick={() => setExchangeSale({ id: sale.id, number: sale.sale_number })}
+                          >
+                            <ArrowLeftRight className="w-4 h-4 mr-2" />
+                            Cambiar talla
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -456,6 +479,17 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
           refreshSales();
         }}
         onReturned={(id) => setRefundTicket({ id, justCreated: true })}
+      />
+      <ExchangeDialog
+        open={!!exchangeSale}
+        onOpenChange={(open) => !open && setExchangeSale(null)}
+        saleId={exchangeSale?.id ?? null}
+        saleNumber={exchangeSale?.number}
+        onCompleted={() => {
+          loadReturns();
+          refreshSales();
+        }}
+        onExchanged={(newSaleId) => setReprintId(newSaleId)}
       />
       <SendReceiptDialog sale={emailFor} onClose={() => setEmailFor(null)} onClientChanged={() => refreshSales()} />
       <SaleReprintDialog saleId={reprintId} onClose={closeReprint} />

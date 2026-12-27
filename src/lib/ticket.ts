@@ -64,8 +64,21 @@ export interface TicketLine {
   listPrice?: number | null;
 }
 
+/** Cambio de talla (0070): el par devuelto y la diferencia; la talla nueva va en `lines`. */
+export interface TicketExchange {
+  /** Número de la devolución del par viejo (DEV-…). */
+  returnNumber: string;
+  returned: TicketLine[];
+  /** Valor del par devuelto (lo cobrado por él). */
+  returnedTotal: number;
+  /** Talla nueva menos valor devuelto: positiva, la paga el cliente; negativa, se le devuelve. */
+  difference: number;
+  /** Forma en que se cobra o se devuelve la diferencia. */
+  differenceMethod?: string | null;
+}
+
 export interface TicketDoc {
-  kind: 'sale' | 'refund' | 'test' | 'gift';
+  kind: 'sale' | 'refund' | 'test' | 'gift' | 'exchange';
   number: string;
   createdAt: Date;
   lines: TicketLine[];
@@ -93,6 +106,8 @@ export interface TicketDoc {
   voucherIssued?: { code: string; amount: number; expiresAt: Date | null } | null;
   /** Copia de un ticket ya emitido (p. ej. «DUPLICADO · Ticket de Stockagile»), bajo el título. */
   duplicateLabel?: string | null;
+  /** Ticket de cambio de talla (kind 'exchange'). */
+  exchange?: TicketExchange | null;
 }
 
 export const paymentLabels: Record<string, string> = {
@@ -103,6 +118,7 @@ export const paymentLabels: Record<string, string> = {
   store_credit: 'Vale',
   mixed: 'Mixto',
   gift_card: 'Tarjeta regalo',
+  exchange: 'Cambio',
 };
 
 const esc = (s: string) =>
@@ -188,8 +204,62 @@ function renderGiftBody(biz: TicketBusiness, doc: TicketDoc): string {
   <div class="center sp">${multiline(biz.footer || '¡Que lo disfrutes!')}</div>`;
 }
 
+/** Línea de artículo con su cantidad, precio, total (con signo) y descuento. */
+const itemRow = (l: TicketLine, sign: number) => {
+  const disc = l.discount && l.discount > 0
+    ? `<div class="row muted"><span>&nbsp;&nbsp;Descuento</span><span>-${eur(l.discount)}</span></div>`
+    : '';
+  return `<div class="item"><div class="iname">${esc(l.name)}</div>
+    <div class="row"><span>${l.quantity} x ${eur(l.unitPrice)}</span><span>${eur(sign * l.total)}</span></div>${disc}</div>`;
+};
+
+/**
+ * Ticket de cambio de talla (0070): un solo papel con lo que devuelve el cliente, lo que se lleva
+ * y la diferencia. La factura simplificada es la de la talla nueva (base e IVA de su total).
+ */
+function renderExchangeBody(biz: TicketBusiness, doc: TicketDoc): string {
+  const ex = doc.exchange!;
+  const { base, tax } = taxBreakdown(doc.total, doc.taxRate);
+  const cashier = sellerFirstName(doc.cashier);
+  const diff = round2(ex.difference);
+  const diffLabel = diff > 0 ? 'A PAGAR' : diff < 0 ? 'A DEVOLVER' : 'SIN DIFERENCIA';
+  const method = ex.differenceMethod ? paymentLabels[ex.differenceMethod] ?? ex.differenceMethod : null;
+  return `${ticketHeader(biz)}
+  <hr/>
+  <div class="center bold">TICKET DE CAMBIO</div>
+  ${doc.duplicateLabel ? `<div class="center bold">${esc(doc.duplicateLabel)}</div>` : ''}
+  <div class="row"><span>Nº</span><span class="bold">${esc(doc.number)}</span></div>
+  <div class="row"><span>Fecha</span><span>${ticketDate(doc.createdAt)}</span></div>
+  ${doc.originalNumber ? `<div class="row"><span>Cambio de</span><span>${esc(doc.originalNumber)}</span></div>` : ''}
+  <div class="row"><span>Devolución</span><span>${esc(ex.returnNumber)}</span></div>
+  ${doc.clientName ? `<div class="row"><span>Cliente</span><span>${esc(doc.clientName)}</span></div>` : ''}
+  ${cashier ? `<div class="row"><span>Atendido por</span><span>${esc(cashier)}</span></div>` : ''}
+  <hr/>
+  <div class="bold">Devuelve</div>
+  ${ex.returned.map((l) => itemRow(l, -1)).join('')}
+  <div class="row"><span>Valor devuelto</span><span>${eur(-ex.returnedTotal)}</span></div>
+  <hr/>
+  <div class="bold">Se lleva</div>
+  ${doc.lines.map((l) => itemRow(l, 1)).join('')}
+  <div class="row"><span>Base imponible</span><span>${eur(base)}</span></div>
+  <div class="row"><span>IVA ${doc.taxRate}%</span><span>${eur(tax)}</span></div>
+  <div class="row bold"><span>Total talla nueva</span><span>${eur(doc.total)}</span></div>
+  <div class="row xl bold total"><span>${diffLabel}</span><span>${diff === 0 ? '' : eur(Math.abs(diff))}</span></div>
+  ${diff !== 0 && method ? `<div class="row"><span>${diff > 0 ? 'Pago' : 'Reembolso'}</span><span>${esc(method)}</span></div>` : ''}
+  ${doc.cashReceived != null ? `<div class="row"><span>Entregado</span><span>${eur(doc.cashReceived)}</span></div>` : ''}
+  ${doc.change != null && doc.change > 0 ? `<div class="row"><span>Cambio</span><span>${eur(doc.change)}</span></div>` : ''}
+  <div class="muted small">IVA incluido</div>
+  ${doc.voucherIssued ? voucherBlock(doc.voucherIssued) : ''}
+  <hr/>
+  ${ticketBarcode(doc.number)}
+  <div class="center ref">${esc(doc.number)}</div>
+  ${biz.returnPolicy ? `<div class="center small sp">${multiline(biz.returnPolicy)}</div>` : ''}
+  <div class="center sp">${multiline(biz.footer || '¡Gracias por su compra!')}</div>`;
+}
+
 export function renderTicketBody(biz: TicketBusiness, doc: TicketDoc): string {
   if (doc.kind === 'gift') return renderGiftBody(biz, doc);
+  if (doc.kind === 'exchange' && doc.exchange) return renderExchangeBody(biz, doc);
   const sign = doc.kind === 'refund' ? -1 : 1;
   const { base, tax } = taxBreakdown(doc.total, doc.taxRate);
   const title =

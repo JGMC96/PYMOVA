@@ -152,3 +152,52 @@ export function saleTicketDoc(row: StoredSaleRow, taxRate: number, cashier: stri
     }),
   };
 }
+
+/** Devolución de un cambio de talla (0070), leída de la base de datos. */
+export interface StoredExchangeReturn {
+  return_number: string;
+  total: number | string;
+  refund_method: string | null;
+  /** Venta original (la que se cambia). */
+  sales: { sale_number: string } | null;
+  sale_return_items: { product_name: string; quantity: number | string; unit_price: number | string; total: number | string | null }[];
+  /** Vale creado con la diferencia, si se devolvió en vale. */
+  store_vouchers?: { code: string; initial_amount: number | string; expires_at: string | null }[] | null;
+}
+
+/**
+ * Venta de un cambio de talla y su devolución → «TICKET DE CAMBIO»: lo que devuelve el cliente,
+ * lo que se lleva (la venta nueva) y la diferencia, cobrada o devuelta.
+ */
+export function exchangeTicketDoc(row: StoredSaleRow, ret: StoredExchangeReturn, taxRate: number, cashier: string | null): TicketDoc {
+  const sale = saleTicketDoc({ ...row, payments: null, voucher_amount: 0 }, taxRate, cashier);
+  const newTotal = round2(Number(row.total));
+  const returnedTotal = round2(Number(ret.total));
+  const difference = round2(newTotal - returnedTotal);
+  const charged = (row.payments ?? []).find((p) => p.method !== 'exchange');
+  const voucher = ret.store_vouchers?.[0];
+  return {
+    ...sale,
+    kind: 'exchange',
+    total: newTotal,
+    notes: null,
+    voucherPaid: null,
+    payments: null,
+    originalNumber: ret.sales?.sale_number ?? null,
+    voucherIssued: voucher
+      ? { code: voucher.code, amount: Number(voucher.initial_amount), expiresAt: voucher.expires_at ? new Date(voucher.expires_at) : null }
+      : null,
+    exchange: {
+      returnNumber: ret.return_number,
+      returnedTotal,
+      difference,
+      differenceMethod: difference > 0 ? charged?.method ?? null : difference < 0 ? ret.refund_method : null,
+      returned: ret.sale_return_items.map((i) => {
+        const quantity = Number(i.quantity);
+        const unitPrice = Number(i.unit_price);
+        const total = i.total != null ? Number(i.total) : round2(quantity * unitPrice);
+        return { name: i.product_name, quantity, unitPrice, total, discount: Math.max(0, round2(quantity * unitPrice - total)) };
+      }),
+    },
+  };
+}

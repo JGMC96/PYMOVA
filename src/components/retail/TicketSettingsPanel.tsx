@@ -23,6 +23,8 @@ type Form = {
   ticket_font_size: 'small' | 'normal' | 'large' | 'xlarge';
   ticket_line_spacing: 'compact' | 'normal' | 'relaxed';
   ticket_bold_items: boolean;
+  /** 0070: días para cambiar de talla sin PIN de encargado. */
+  pos_exchange_days: number;
 };
 
 export function TicketSettingsPanel() {
@@ -40,6 +42,7 @@ export function TicketSettingsPanel() {
     ticket_header: '', ticket_footer: '', ticket_return_policy: '', ticket_show_logo: true,
     ticket_trade_name: '', ticket_legal_name: '', ticket_tax_id: '',
     ticket_font_size: 'normal', ticket_line_spacing: 'normal', ticket_bold_items: true,
+    pos_exchange_days: 30,
   });
 
   useEffect(() => {
@@ -56,6 +59,7 @@ export function TicketSettingsPanel() {
       ticket_font_size: s.ticket_font_size ?? 'normal',
       ticket_line_spacing: s.ticket_line_spacing ?? 'normal',
       ticket_bold_items: s.ticket_bold_items ?? true,
+      pos_exchange_days: Number((s as unknown as { pos_exchange_days?: number }).pos_exchange_days ?? 30),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s, activeBusiness?.id]);
@@ -186,6 +190,17 @@ export function TicketSettingsPanel() {
                   <Input id="hdr" value={form.ticket_header} onChange={set('ticket_header')} placeholder="Horario: L-S 10:00-20:30" /></div>
                 <div className="space-y-1.5"><Label htmlFor="ret">Política de cambios y devoluciones</Label>
                   <Textarea id="ret" rows={2} value={form.ticket_return_policy} onChange={set('ticket_return_policy')} placeholder="Cambios en 30 días con este ticket y el producto sin usar." /></div>
+                <div className="space-y-1.5"><Label htmlFor="xdays">Plazo para cambiar de talla (días)</Label>
+                  <Input
+                    id="xdays"
+                    type="number"
+                    min={1}
+                    max={365}
+                    className="w-28"
+                    value={form.pos_exchange_days}
+                    onChange={(e) => setForm((f) => ({ ...f, pos_exchange_days: Math.min(365, Math.max(1, Math.trunc(Number(e.target.value) || 30))) }))}
+                  />
+                  <p className="text-xs text-muted-foreground">Pasado el plazo, el cambio se puede hacer con el PIN de un encargado.</p></div>
                 <div className="space-y-1.5"><Label htmlFor="ftr">Pie del ticket</Label>
                   <Input id="ftr" value={form.ticket_footer} onChange={set('ticket_footer')} placeholder="¡Gracias por su compra!" /></div>
                 <div className="space-y-2">

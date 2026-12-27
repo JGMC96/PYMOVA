@@ -1,12 +1,16 @@
 // Registra en Shopify el reembolso de cada devolución de tienda (TPV) cuyo pedido ya existe allí.
 // El stock lo ajusta shopify-inventory-push, por eso las líneas van con restockType NO_RESTOCK.
+// Un cambio de talla (0070) es una devolución más: su reembolso va en el pedido original, repartido
+// entre sus cobros según el reparto que guardó la base de datos (exchange_allocation).
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
-  findRefundLine, planRefundTransactions, refundAmountForReturn, shopifyTag, type ShopifyOrderTransaction,
+  EXCHANGE_TAG, findRefundLine, planExchangeRefundTransactions, planRefundTransactions, posRefundInput,
+  refundAmountForReturn, shopifyTag, type ExchangeAllocationEntry, type ShopifyOrderTransaction,
 } from '../_shared/shopify-core.ts';
+import { sellerFirstName } from '../_shared/seller-name.ts';
 import { consumeTicket, hasTicket } from '../_shared/scheduled-ticket.ts';
 import { loadLevelsFor } from '../_shared/shopify-levels.ts';
 import { levelPages } from '../_shared/shopify-levels-db.ts';
@@ -58,7 +62,7 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
 
   const { data: returnsData } = await admin
     .from('sale_returns')
-    .select('id, sale_id, return_number, reason, total, refund_method, seller_employee_id, shopify_refund_attempts, sales!inner(shopify_order_gid, sale_number, total), sale_return_items(product_id, variant_id, product_name, quantity, unit_price, total)')
+    .select('id, sale_id, return_number, reason, total, refund_method, seller_employee_id, shopify_refund_attempts, exchange_sale_id, exchange_allocation, exchange_credit, sales!inner(shopify_order_gid, sale_number, total), sale_return_items(product_id, variant_id, product_name, quantity, unit_price, total)')
     .eq('business_id', businessId)
     .is('shopify_refund_gid', null)
     .not('sales.shopify_order_gid', 'is', null)
@@ -78,11 +82,22 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
     refund_method: string | null;
     seller_employee_id: string | null;
     shopify_refund_attempts: number;
+    exchange_sale_id: string | null;
+    exchange_allocation: ExchangeAllocationEntry[] | null;
+    exchange_credit: number | string | null;
     sales: { shopify_order_gid: string | null; sale_number: string; total: number | string };
     sale_return_items: { product_id: string | null; variant_id: string | null; product_name: string; quantity: number; unit_price: number; total: number | null }[];
   }
   const returns = (returnsData ?? []) as unknown as ReturnRow[];
   if (returns.length === 0) return { status: 'ok', created: 0, failed: 0 };
+
+  // Ticket de la venta nueva de cada cambio de talla, para la nota del reembolso.
+  const exchangeIds = returns.map((r) => r.exchange_sale_id).filter((v): v is string => !!v);
+  const exchangeNumbers = new Map<string, string>();
+  if (exchangeIds.length) {
+    const { data: exchangeSales } = await admin.from('sales').select('id, sale_number').in('id', exchangeIds);
+    for (const s of (exchangeSales ?? []) as { id: string; sale_number: string }[]) exchangeNumbers.set(s.id, s.sale_number);
+  }
 
   // Solo los emparejamientos de los artículos devueltos (la tabla entera pasa de las 1.000 filas).
   const items = returns.flatMap((r) => r.sale_return_items);
@@ -119,14 +134,14 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
       if (!data.order) throw new Error('El pedido ya no existe en Shopify');
 
       const available = new Map(data.order.lineItems.nodes.map((n) => [n.id, n.quantity]));
-      const refundLineItems: { lineItemId: string; quantity: number; restockType: string }[] = [];
+      const refundLines: { lineItemId: string; quantity: number }[] = [];
       for (const item of ret.sale_return_items as { product_id: string | null; variant_id: string | null; product_name: string; quantity: number }[]) {
         const variantGid = (item.variant_id && byVariant.get(item.variant_id)) || (item.product_id && byProduct.get(item.product_id));
         const line = findRefundLine(data.order.lineItems.nodes, available, { variantGid, productName: item.product_name });
         if (!line) continue;
         const qty = Math.min(Number(item.quantity), available.get(line.id) ?? 0);
         available.set(line.id, (available.get(line.id) ?? 0) - qty);
-        refundLineItems.push({ lineItemId: line.id, quantity: qty, restockType: 'NO_RESTOCK' });
+        refundLines.push({ lineItemId: line.id, quantity: qty });
       }
 
       // El importe sale de las líneas y nunca supera lo pendiente de la venta;
@@ -145,29 +160,39 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
         );
       }
 
+      // A Shopify solo va el nombre de pila de quien atendió.
       const sellerName = ret.seller_employee_id
-        ? ((await admin.rpc('employee_display_name', { _employee_id: ret.seller_employee_id })).data as string | null)
+        ? sellerFirstName((await admin.rpc('employee_display_name', { _employee_id: ret.seller_employee_id })).data as string | null)
         : null;
 
-      const input: Record<string, unknown> = {
-        orderId: orderGid,
-        note: [
-          `Devolución en tienda Pymova ${ret.return_number}`,
-          sellerName ? `Atendido por ${sellerName}` : null,
-          ret.reason,
-        ].filter(Boolean).join(' — '),
-        notify: false,
-        refundLineItems,
-      };
       // Reparte el importe entre los cobros del pedido (p. ej. tarjeta y vale de tienda).
       // En un pago mixto, el reembolso empieza por el cobro de la forma en que se devuelve (0065).
+      // En un cambio de talla, plan fijo: cada parte a la pasarela del reparto guardado; si no
+      // cabe, no se reparte de otra forma y queda en «failed» con el motivo, para revisarlo.
       const preferred = REFUND_GATEWAY[ret.refund_method ?? ''] ?? null;
-      const plan = amount > 0 ? planRefundTransactions(data.order.transactions, amount, preferred) : [];
-      if (plan.length) {
-        input.transactions = plan.map((t) => ({
-          orderId: orderGid, parentId: t.parentId, kind: 'REFUND', gateway: t.gateway, amount: t.amount.toFixed(2),
-        }));
+      let plan: { parentId: string; gateway: string; amount: number }[] = [];
+      if (amount > 0 && ret.exchange_allocation?.length) {
+        try {
+          plan = planExchangeRefundTransactions(data.order.transactions, ret.exchange_allocation);
+        } catch (planError) {
+          throw new IntegrityError(planError instanceof Error ? planError.message : 'El reparto del cambio no cabe en el pedido');
+        }
+      } else if (amount > 0) {
+        plan = planRefundTransactions(data.order.transactions, amount, preferred);
       }
+      const owedToCustomer = ret.exchange_sale_id
+        ? Math.round((Number(ret.total) - Number(ret.exchange_credit ?? 0)) * 100) / 100
+        : 0;
+      const input = posRefundInput({
+        orderGid,
+        returnNumber: ret.return_number,
+        sellerFirstName: sellerName,
+        reason: ret.reason,
+        lines: refundLines,
+        transactions: plan,
+        exchangeSaleNumber: ret.exchange_sale_id ? exchangeNumbers.get(ret.exchange_sale_id) ?? 'ticket nuevo' : null,
+        exchangeDifference: owedToCustomer > 0 && ret.refund_method ? { amount: owedToCustomer, method: ret.refund_method } : null,
+      });
 
       const result = await shopifyGraphql<{
         refundCreate: { refund: { id: string } | null; userErrors: { message: string }[] };
@@ -177,10 +202,10 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
 
       // El número de la devolución como etiqueta del pedido: su ticket también lo encuentra.
       // Si falla, el reembolso ya está hecho y no se repite.
-      const returnTag = shopifyTag(ret.return_number);
-      if (returnTag) {
+      const returnTags = [shopifyTag(ret.return_number), ret.exchange_sale_id ? EXCHANGE_TAG : null].filter((t): t is string => !!t);
+      if (returnTags.length) {
         try {
-          await shopifyGraphql(TAGS_ADD, { id: orderGid, tags: [returnTag] }, { requiredScopes: ['write_orders'] });
+          await shopifyGraphql(TAGS_ADD, { id: orderGid, tags: returnTags }, { requiredScopes: ['write_orders'] });
         } catch (tagError) {
           console.error('No se pudo etiquetar la devolución', tagError instanceof Error ? tagError.message : tagError);
         }

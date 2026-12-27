@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { supabase } from '@/integrations/supabase/client';
 import { useTicketConfig } from '@/hooks/useTicketConfig';
-import { saleTicketDoc, type StoredSaleRow } from '@/lib/saleTicket';
+import { exchangeTicketDoc, saleTicketDoc, type StoredExchangeReturn, type StoredSaleRow } from '@/lib/saleTicket';
 import { printGiftTicket, printTicket, type TicketDoc } from '@/lib/ticket';
 import { TicketPreview } from './TicketPreview';
 import { useSaleInvoices } from '@/hooks/useInvoiceTicket';
@@ -24,7 +24,7 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
     void (async () => {
       const { data, error } = await supabase
         .from('sales')
-        .select('sale_number, created_at, payment_method, total, tip, cash_received, change_given, notes, voucher_amount, seller_employee_id, clients(name), store_vouchers!sales_voucher_id_fkey(code), sale_items(product_name, quantity, unit_price, total, compare_at_price)')
+        .select('sale_number, created_at, payment_method, total, tip, cash_received, change_given, notes, voucher_amount, seller_employee_id, exchange_return_id, clients(name), store_vouchers!sales_voucher_id_fkey(code), sale_items(product_name, quantity, unit_price, total, compare_at_price)')
         .eq('id', saleId)
         .maybeSingle();
       if (cancelled) return;
@@ -33,9 +33,9 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
         onClose();
         return;
       }
-      const row = data as unknown as StoredSaleRow & { seller_employee_id: string | null };
-      // Pago mixto (0065) o tarjeta regalo (0067): sus formas de pago, con el final de la tarjeta.
-      if (row.payment_method === 'mixed' || row.payment_method === 'gift_card') {
+      const row = data as unknown as StoredSaleRow & { seller_employee_id: string | null; exchange_return_id: string | null };
+      // Pago mixto (0065), tarjeta regalo (0067) o cambio de talla (0070): sus formas de pago.
+      if (row.payment_method === 'mixed' || row.payment_method === 'gift_card' || row.exchange_return_id) {
         const { data: pays } = await supabase
           .from('sale_payments' as never)
           .select('method, amount, gift_card_charges!sale_payments_gift_card_charge_id_fkey(last_characters, balance_after)')
@@ -52,6 +52,18 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
       if (row.seller_employee_id) {
         const { data: name } = await supabase.rpc('employee_display_name' as never, { _employee_id: row.seller_employee_id } as never);
         cashier = typeof name === 'string' ? name : null;
+      }
+      // Cambio de talla (0070): un solo «TICKET DE CAMBIO» con el par devuelto y la diferencia.
+      if (row.exchange_return_id) {
+        const { data: ret } = await supabase
+          .from('sale_returns')
+          .select('return_number, total, refund_method, sales(sale_number), sale_return_items(product_name, quantity, unit_price, total), store_vouchers(code, initial_amount, expires_at)')
+          .eq('id', row.exchange_return_id)
+          .maybeSingle();
+        if (!cancelled && ret) {
+          setDoc(exchangeTicketDoc(row, ret as unknown as StoredExchangeReturn, taxRate, cashier));
+          return;
+        }
       }
       if (!cancelled) setDoc(saleTicketDoc(row, taxRate, cashier));
     })();
