@@ -215,6 +215,7 @@ export type Database = {
           next_online_order_number: number
           next_return_number: number
           next_sale_number: number
+          pos_exchange_days: number
           sku_pattern: string | null
           tax_rate: number | null
           ticket_address: string | null
@@ -243,6 +244,7 @@ export type Database = {
           next_online_order_number?: number
           next_return_number?: number
           next_sale_number?: number
+          pos_exchange_days?: number
           sku_pattern?: string | null
           tax_rate?: number | null
           ticket_address?: string | null
@@ -270,6 +272,7 @@ export type Database = {
           next_online_order_number?: number
           next_return_number?: number
           next_sale_number?: number
+          pos_exchange_days?: number
           sku_pattern?: string | null
           tax_rate?: number | null
           ticket_address?: string | null
@@ -3332,6 +3335,9 @@ export type Database = {
           business_id: string
           created_at: string
           created_by: string | null
+          exchange_allocation: Json | null
+          exchange_credit: number
+          exchange_sale_id: string | null
           id: string
           reason: string | null
           refund_method: string | null
@@ -3353,6 +3359,9 @@ export type Database = {
           business_id: string
           created_at?: string
           created_by?: string | null
+          exchange_allocation?: Json | null
+          exchange_credit?: number
+          exchange_sale_id?: string | null
           id?: string
           reason?: string | null
           refund_method?: string | null
@@ -3373,6 +3382,9 @@ export type Database = {
           business_id?: string
           created_at?: string
           created_by?: string | null
+          exchange_allocation?: Json | null
+          exchange_credit?: number
+          exchange_sale_id?: string | null
           id?: string
           reason?: string | null
           refund_method?: string | null
@@ -3506,6 +3518,8 @@ export type Database = {
           created_at: string
           created_by: string | null
           discount: number
+          exchange_allocation: Json | null
+          exchange_return_id: string | null
           id: string
           notes: string | null
           payment_method: string | null
@@ -3535,6 +3549,8 @@ export type Database = {
           created_at?: string
           created_by?: string | null
           discount?: number
+          exchange_allocation?: Json | null
+          exchange_return_id?: string | null
           id?: string
           notes?: string | null
           payment_method?: string | null
@@ -3563,6 +3579,8 @@ export type Database = {
           created_at?: string
           created_by?: string | null
           discount?: number
+          exchange_allocation?: Json | null
+          exchange_return_id?: string | null
           id?: string
           notes?: string | null
           payment_method?: string | null
@@ -5024,6 +5042,29 @@ export type Database = {
           sale_number: string
         }[]
       }
+      create_size_exchange: {
+        Args: {
+          _authorization_id?: string
+          _business_id: string
+          _cash_received?: number
+          _difference_method?: string
+          _expected_difference?: number
+          _late_authorization_id?: string
+          _lines: Json
+          _price_authorization_id?: string
+          _reason?: string
+          _restock?: boolean
+          _sale_id: string
+          _seller_session_id?: string
+        }
+        Returns: {
+          difference: number
+          return_id: string
+          return_number: string
+          sale_id: string
+          sale_number: string
+        }[]
+      }
       create_stockagile_return: {
         Args: {
           _authorization_id?: string
@@ -5088,6 +5129,15 @@ export type Database = {
         Returns: undefined
       }
       ensure_hr_employee: { Args: { _business_id: string }; Returns: string }
+      exchange_cap_add: {
+        Args: { _amount: number; _cap: Json; _method: string }
+        Returns: Json
+      }
+      exchange_plan_cap: { Args: { _plan: Json }; Returns: Json }
+      exchange_split: {
+        Args: { _amount: number; _cap: Json; _preferred: string }
+        Returns: Json
+      }
       generate_invoice_number: {
         Args: { _business_id: string }
         Returns: string
@@ -5715,6 +5765,10 @@ export type Database = {
           >
         }
         Returns: number
+      }
+      sale_refund_capacity: {
+        Args: { _exclude_return: string; _sale_id: string }
+        Returns: Json
       }
       save_purchase_order: {
         Args: {
