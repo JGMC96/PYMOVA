@@ -512,6 +512,13 @@
       "when": 1798482896684,
       "tag": "0072_cambio_talla_precio_pagado",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1798484758918,
+      "tag": "0073_cambio_talla_pedidos_web",
+      "breakpoints": true
     }
   ]
 }

@@ -2285,6 +2285,76 @@ export type Database = {
           },
         ]
       }
+      online_order_line_refs: {
+        Row: {
+          blocked_reason: string | null
+          business_id: string
+          line_gid: string
+          order_created_at: string
+          order_id: string
+          paid_quantity: number
+          paid_total: number
+          product_id: string | null
+          product_name: string
+          quantity: number
+          refreshed_at: string
+          refundable_quantity: number
+          unfulfilled_quantity: number
+          variant_gid: string | null
+          variant_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          blocked_reason?: string | null
+          business_id: string
+          line_gid: string
+          order_created_at: string
+          order_id: string
+          paid_quantity?: number
+          paid_total?: number
+          product_id?: string | null
+          product_name: string
+          quantity: number
+          refreshed_at?: string
+          refundable_quantity: number
+          unfulfilled_quantity?: number
+          variant_gid?: string | null
+          variant_id?: string | null
+        }
+        Update: {
+          blocked_reason?: string | null
+          business_id?: string
+          line_gid?: string
+          order_created_at?: string
+          order_id?: string
+          paid_quantity?: number
+          paid_total?: number
+          product_id?: string | null
+          product_name?: string
+          quantity?: number
+          refreshed_at?: string
+          refundable_quantity?: number
+          unfulfilled_quantity?: number
+          variant_gid?: string | null
+          variant_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_order_line_refs_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_order_line_refs_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "online_orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       online_order_returns: {
         Row: {
           business_id: string
@@ -3361,6 +3431,7 @@ export type Database = {
       sale_return_items: {
         Row: {
           id: string
+          online_line_id: string | null
           product_id: string | null
           product_name: string
           quantity: number
@@ -3375,6 +3446,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           id?: string
+          online_line_id?: string | null
           product_id?: string | null
           product_name: string
           quantity: number
@@ -3388,6 +3460,7 @@ export type Database = {
         }
         Update: {
           id?: string
+          online_line_id?: string | null
           product_id?: string | null
           product_name?: string
           quantity?: number
@@ -3426,6 +3499,7 @@ export type Database = {
           exchange_credit: number
           exchange_sale_id: string | null
           id: string
+          online_order_id: string | null
           reason: string | null
           refund_method: string | null
           register_session_id: string | null
@@ -3439,6 +3513,10 @@ export type Database = {
           shopify_refund_status: string
           stockagile_sale_id: string | null
           total: number
+          web_note_attempts: number
+          web_note_claimed_at: string | null
+          web_note_error: string | null
+          web_note_status: string | null
         }
         ComputedFields: never
         Insert: {
@@ -3450,6 +3528,7 @@ export type Database = {
           exchange_credit?: number
           exchange_sale_id?: string | null
           id?: string
+          online_order_id?: string | null
           reason?: string | null
           refund_method?: string | null
           register_session_id?: string | null
@@ -3463,6 +3542,10 @@ export type Database = {
           shopify_refund_status?: string
           stockagile_sale_id?: string | null
           total?: number
+          web_note_attempts?: number
+          web_note_claimed_at?: string | null
+          web_note_error?: string | null
+          web_note_status?: string | null
         }
         Update: {
           authorized_by_employee_id?: string | null
@@ -3473,6 +3556,7 @@ export type Database = {
           exchange_credit?: number
           exchange_sale_id?: string | null
           id?: string
+          online_order_id?: string | null
           reason?: string | null
           refund_method?: string | null
           register_session_id?: string | null
@@ -3486,6 +3570,10 @@ export type Database = {
           shopify_refund_status?: string
           stockagile_sale_id?: string | null
           total?: number
+          web_note_attempts?: number
+          web_note_claimed_at?: string | null
+          web_note_error?: string | null
+          web_note_status?: string | null
         }
         Relationships: [
           {
@@ -3500,6 +3588,13 @@ export type Database = {
             columns: ["business_id"]
             isOneToOne: false
             referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sale_returns_online_order_id_fkey"
+            columns: ["online_order_id"]
+            isOneToOne: false
+            referencedRelation: "online_orders"
             referencedColumns: ["id"]
           },
           {
@@ -4121,6 +4216,67 @@ export type Database = {
             columns: ["business_id"]
             isOneToOne: false
             referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      shopify_refund_exchange_overlaps: {
+        Row: {
+          business_id: string
+          created_at: string
+          id: string
+          line_gid: string
+          local_product_id: string | null
+          local_variant_id: string | null
+          location_gid: string | null
+          order_id: string
+          push_id: string | null
+          quantity: number
+          refund_line_source: string
+          return_numbers: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          business_id: string
+          created_at?: string
+          id?: string
+          line_gid: string
+          local_product_id?: string | null
+          local_variant_id?: string | null
+          location_gid?: string | null
+          order_id: string
+          push_id?: string | null
+          quantity: number
+          refund_line_source: string
+          return_numbers?: string | null
+        }
+        Update: {
+          business_id?: string
+          created_at?: string
+          id?: string
+          line_gid?: string
+          local_product_id?: string | null
+          local_variant_id?: string | null
+          location_gid?: string | null
+          order_id?: string
+          push_id?: string | null
+          quantity?: number
+          refund_line_source?: string
+          return_numbers?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "shopify_refund_exchange_overlaps_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "shopify_refund_exchange_overlaps_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "online_orders"
             referencedColumns: ["id"]
           },
         ]
@@ -4807,6 +4963,13 @@ export type Database = {
         Args: { _direction: number; _order_id: string }
         Returns: undefined
       }
+      apply_refund_after_exchange: {
+        Args: { _business_id: string; _lines: Json; _order_gid: string }
+        Returns: {
+          excess: number
+          refund_line_source: string
+        }[]
+      }
       apply_shopify_inventory_levels: {
         Args: { _business_id: string; _levels: Json; _source?: string }
         Returns: {
@@ -4949,6 +5112,19 @@ export type Database = {
           isOneToOne: false
           isSetofReturn: true
         }
+      }
+      claim_web_exchange_notes: {
+        Args: { _business_id: string; _limit?: number }
+        Returns: {
+          attempts: number
+          created_at: string
+          id: string
+          lines: Json
+          order_gid: string
+          order_number: string
+          return_number: string
+          sale_number: string
+        }[]
       }
       client_id_for_email: {
         Args: { _business_id: string; _email: string }
@@ -5191,6 +5367,24 @@ export type Database = {
         Returns: {
           return_id: string
           return_number: string
+        }[]
+      }
+      create_web_size_exchange: {
+        Args: {
+          _authorization_id?: string
+          _business_id: string
+          _late_authorization_id?: string
+          _lines: Json
+          _order_id: string
+          _reason?: string
+          _seller_session_id?: string
+        }
+        Returns: {
+          return_id: string
+          return_number: string
+          sale_id: string
+          sale_number: string
+          total: number
         }[]
       }
       default_seller_employee: {
@@ -5903,6 +6097,15 @@ export type Database = {
         Args: { _exclude_return: string; _sale_id: string }
         Returns: Json
       }
+      save_online_order_line_refs: {
+        Args: {
+          _business_id: string
+          _lines: Json
+          _order_created_at: string
+          _order_id: string
+        }
+        Returns: number
+      }
       save_purchase_order: {
         Args: {
           _business_id: string
@@ -6114,6 +6317,10 @@ export type Database = {
       void_store_voucher: {
         Args: { _business_id: string; _reason: string; _voucher_id: string }
         Returns: undefined
+      }
+      web_line_exchanged: {
+        Args: { _line_gid: string; _order_id: string }
+        Returns: number
       }
     }
     Enums: {
