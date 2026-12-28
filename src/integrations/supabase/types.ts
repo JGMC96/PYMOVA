@@ -3147,6 +3147,93 @@ export type Database = {
           },
         ]
       }
+      sale_corrections: {
+        Row: {
+          authorized_by_employee_id: string | null
+          business_id: string
+          changed_by: string
+          created_at: string
+          field: string
+          id: string
+          new_value: NonNullable<Json>
+          old_value: NonNullable<Json>
+          reason: string
+          register_session_id: string | null
+          sale_id: string
+          seller_session_employee_id: string | null
+          shopify_note_attempts: number
+          shopify_note_claimed_at: string | null
+          shopify_note_error: string | null
+          shopify_note_status: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          authorized_by_employee_id?: string | null
+          business_id: string
+          changed_by: string
+          created_at?: string
+          field: string
+          id?: string
+          new_value?: NonNullable<Json>
+          old_value?: NonNullable<Json>
+          reason: string
+          register_session_id?: string | null
+          sale_id: string
+          seller_session_employee_id?: string | null
+          shopify_note_attempts?: number
+          shopify_note_claimed_at?: string | null
+          shopify_note_error?: string | null
+          shopify_note_status?: string | null
+        }
+        Update: {
+          authorized_by_employee_id?: string | null
+          business_id?: string
+          changed_by?: string
+          created_at?: string
+          field?: string
+          id?: string
+          new_value?: NonNullable<Json>
+          old_value?: NonNullable<Json>
+          reason?: string
+          register_session_id?: string | null
+          sale_id?: string
+          seller_session_employee_id?: string | null
+          shopify_note_attempts?: number
+          shopify_note_claimed_at?: string | null
+          shopify_note_error?: string | null
+          shopify_note_status?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sale_corrections_authorized_by_employee_id_fkey"
+            columns: ["authorized_by_employee_id"]
+            isOneToOne: false
+            referencedRelation: "hr_employees"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sale_corrections_business_id_fkey"
+            columns: ["business_id"]
+            isOneToOne: false
+            referencedRelation: "businesses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sale_corrections_sale_id_fkey"
+            columns: ["sale_id"]
+            isOneToOne: false
+            referencedRelation: "sales"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sale_corrections_seller_session_employee_id_fkey"
+            columns: ["seller_session_employee_id"]
+            isOneToOne: false
+            referencedRelation: "hr_employees"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sale_items: {
         Row: {
           compare_at_price: number | null
@@ -4783,6 +4870,20 @@ export type Database = {
         Args: { _business_id: string; _limit?: number }
         Returns: string[]
       }
+      claim_sale_correction_notes: {
+        Args: { _business_id: string; _limit?: number }
+        Returns: {
+          attempts: number
+          created_at: string
+          id: string
+          new_value: Json
+          old_value: Json
+          order_gid: string
+          reason: string
+          sale_id: string
+          sale_number: string
+        }[]
+      }
       claim_shopify_shop: {
         Args: {
           _api_version?: string
@@ -4900,6 +5001,17 @@ export type Database = {
       consume_scheduled_job_ticket: {
         Args: { _action: string; _ticket: string }
         Returns: boolean
+      }
+      correct_sale: {
+        Args: {
+          _authorization_id?: string
+          _business_id: string
+          _changes: Json
+          _reason: string
+          _sale_id: string
+          _seller_session_id?: string
+        }
+        Returns: number
       }
       correct_work_session: {
         Args: {
@@ -5374,6 +5486,27 @@ export type Database = {
           refunds_count: number
           sales_count: number
           total_amount: number
+        }[]
+      }
+      get_sale_corrections: {
+        Args: {
+          _business_id: string
+          _limit?: number
+          _sale_id?: string
+          _session_id?: string
+        }
+        Returns: {
+          authorized_by: string
+          created_at: string
+          field: string
+          id: string
+          new_value: Json
+          old_value: Json
+          reason: string
+          sale_id: string
+          sale_number: string
+          seller: string
+          shopify_note_status: string
         }[]
       }
       get_sale_detail: {
