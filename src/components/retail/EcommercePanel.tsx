@@ -18,7 +18,10 @@ import {
 import { useShopifyOrdersSync } from '@/hooks/useShopifyOrdersSync';
 import { OnlineOrderDialog } from './OnlineOrderDialog';
 import { OnlineOrderReturnDialog } from './OnlineOrderReturnDialog';
+import { CancelOrderDialog } from './CancelOrderDialog';
 import { useCanSeeSales } from '@/hooks/useSalesAccess';
+import { useSellerSession } from '@/contexts/SellerSessionContext';
+import { canCancelOrder, cancelRefunds } from '@/lib/cancelOrder';
 
 const STATUS_STYLES: Record<OnlineOrderStatus, string> = {
   pending: 'bg-amber-500/15 text-amber-500 hover:bg-amber-500/15',
@@ -30,7 +33,7 @@ const STATUS_STYLES: Record<OnlineOrderStatus, string> = {
   returned: 'bg-muted text-muted-foreground hover:bg-muted',
 };
 
-const NEXT_ACTION: Partial<Record<OnlineOrderStatus, { next: OnlineOrderStatus; label: string; icon: typeof Check }>> = {
+const NEXT_ACTION: Partial<Record<OnlineOrderStatus, { next: Exclude<OnlineOrderStatus, 'cancelled'>; label: string; icon: typeof Check }>> = {
   pending: { next: 'accepted', label: 'Aceptar', icon: Check },
   accepted: { next: 'preparing', label: 'Preparar', icon: Package },
   preparing: { next: 'shipped', label: 'Enviar', icon: Truck },
@@ -43,7 +46,7 @@ const currency = (value: number) =>
 export function EcommercePanel() {
   const {
     orders, isLoading, isSubmitting, statusFilter, setStatusFilter,
-    createOrder, setStatus, createReturn, fetchOrders,
+    createOrder, setStatus, cancelOrder, createReturn, fetchOrders,
   } = useOnlineOrders();
 
   // La facturación online está en Informes, para quien puede ver las ventas.
@@ -61,6 +64,25 @@ export function EcommercePanel() {
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [returnOrder, setReturnOrder] = useState<OnlineOrder | null>(null);
+  const [orderToCancel, setOrderToCancel] = useState<OnlineOrder | null>(null);
+  const { authorize, requiresSeller } = useSellerSession();
+
+  // Confirmado el aviso, el PIN de alguien que pueda hacer devoluciones. En los pedidos de Shopify
+  // lo exige también el servidor.
+  const confirmCancel = async (order: OnlineOrder) => {
+    setOrderToCancel(null);
+    let authorizationId: string | null = null;
+    if (order.source === 'shopify' || requiresSeller) {
+      const purpose = cancelRefunds(order)
+        ? `cancelar el pedido ${order.order_number} y devolver ${currency(Number(order.total))}`
+        : `cancelar el pedido ${order.order_number}`;
+      authorizationId = await authorize(
+        'return', purpose, undefined, 'Hace falta el PIN de alguien que pueda hacer devoluciones.',
+      );
+      if (!authorizationId) return;
+    }
+    await cancelOrder(order, authorizationId);
+  };
 
   const stats = useMemo(() => {
     const pending = orders.filter((o) => o.status === 'pending').length;
@@ -204,14 +226,18 @@ export function EcommercePanel() {
                                 <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
                                 Devolver
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={isSubmitting}
-                                onClick={() => setStatus(order.id, 'cancelled')}
-                              >
-                                <Ban className="w-3.5 h-3.5 text-destructive" />
-                              </Button>
+                              {canCancelOrder(order) && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={isSubmitting}
+                                  title="Cancelar pedido"
+                                  aria-label={`Cancelar el pedido ${order.order_number}`}
+                                  onClick={() => setOrderToCancel(order)}
+                                >
+                                  <Ban className="w-3.5 h-3.5 text-destructive" />
+                                </Button>
+                              )}
                             </>
                           )}
                         </TableCell>
@@ -236,6 +262,11 @@ export function EcommercePanel() {
         onOpenChange={(open) => !open && setReturnOrder(null)}
         isSubmitting={isSubmitting}
         onSubmit={createReturn}
+      />
+      <CancelOrderDialog
+        order={orderToCancel}
+        onClose={() => setOrderToCancel(null)}
+        onConfirm={(order) => void confirmCancel(order)}
       />
     </div>
   );

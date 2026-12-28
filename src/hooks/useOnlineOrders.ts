@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusiness } from '@/contexts/BusinessContext';
 import { toast } from 'sonner';
-import { pushShopifyOrderStatus, pushShopifyRefund } from '@/hooks/useShopifyOrdersSync';
+import { cancelShopifyOrder, pushShopifyOrderStatus, pushShopifyRefund } from '@/hooks/useShopifyOrdersSync';
 import { pushShopifyStock } from '@/lib/shopifyStockPush';
+import { cancelRefunds } from '@/lib/cancelOrder';
 
 export type OnlineOrderStatus =
   | 'pending'
@@ -161,7 +162,8 @@ export function useOnlineOrders() {
   );
 
   const setStatus = useCallback(
-    async (orderId: string, status: OnlineOrderStatus, trackingNumber?: string) => {
+    // Cancelar va por cancelOrder: pide confirmación y PIN.
+    async (orderId: string, status: Exclude<OnlineOrderStatus, 'cancelled'>, trackingNumber?: string) => {
       setIsSubmitting(true);
       try {
         const { error } = await supabase.rpc('set_online_order_status', {
@@ -178,7 +180,7 @@ export function useOnlineOrders() {
         if (
           activeBusinessId &&
           order?.source === 'shopify' &&
-          (status === 'shipped' || status === 'cancelled')
+          status === 'shipped'
         ) {
           try {
             const result = (await pushShopifyOrderStatus({
@@ -186,16 +188,11 @@ export function useOnlineOrders() {
               orderId,
               status,
               trackingNumber: trackingNumber || null,
-              refund: status === 'cancelled' && order.payment_status === 'paid',
             })) as { skipped?: string } | null;
             if (result?.skipped) {
               toast.info(result.skipped);
             } else {
-              toast.success(
-                status === 'cancelled' && order.payment_status === 'paid'
-                  ? 'Pedido cancelado y reembolsado en Shopify'
-                  : 'Estado sincronizado con Shopify',
-              );
+              toast.success('Estado sincronizado con Shopify');
             }
           } catch (err) {
             toast.warning(
@@ -217,6 +214,50 @@ export function useOnlineOrders() {
       }
     },
     [activeBusinessId, fetchOrders, orders],
+  );
+
+  // Primero Shopify: si no se cancela allí, en PYMOVA el pedido se queda como estaba.
+  const cancelOrder = useCallback(
+    async (order: OnlineOrder, authorizationId: string | null) => {
+      if (!activeBusinessId) return false;
+      setIsSubmitting(true);
+      try {
+        let done = 'Pedido cancelado';
+        if (order.source === 'shopify') {
+          if (!authorizationId) throw new Error('Para cancelar el pedido hace falta el PIN');
+          const refund = cancelRefunds(order);
+          const result = await cancelShopifyOrder({
+            businessId: activeBusinessId, orderId: order.id, refund, authorizationId,
+          });
+          if (result.skipped) {
+            toast.info(result.skipped);
+          } else if (!result.confirmed) {
+            toast.info('Shopify está cancelando el pedido. Aquí se verá cancelado en cuanto termine.');
+            await fetchOrders();
+            return true;
+          } else {
+            done = refund ? 'Pedido cancelado y reembolsado en Shopify' : 'Pedido cancelado en Shopify';
+          }
+        }
+        const { error } = await supabase.rpc('set_online_order_status', {
+          _order_id: order.id,
+          _status: 'cancelled',
+          _tracking_number: null,
+        });
+        if (error) throw error;
+        toast.success(done);
+        void pushShopifyStock(activeBusinessId);
+        await fetchOrders();
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'No se pudo cancelar el pedido');
+        await fetchOrders();
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [activeBusinessId, fetchOrders],
   );
 
   const createReturn = useCallback(
@@ -297,6 +338,7 @@ export function useOnlineOrders() {
     fetchOrders,
     createOrder,
     setStatus,
+    cancelOrder,
     createReturn,
   };
 }
