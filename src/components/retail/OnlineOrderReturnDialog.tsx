@@ -72,6 +72,12 @@ export function OnlineOrderReturnDialog({ order, onOpenChange, isSubmitting, onS
           </DialogDescription>
         </DialogHeader>
 
+        {order?.source === 'shopify' ? (
+          <p className="rounded-lg bg-muted px-3 py-3 text-sm">
+            Los pedidos de Shopify se devuelven en Shopify (reembolso con «Reponer»). Para cambiar la talla en la
+            tienda, busca el pedido en el Historial del TPV y pulsa «Cambiar talla».
+          </p>
+        ) : (
         <div className="space-y-4">
           <div className="space-y-1.5">
             <Label>Tipo</Label>
@@ -126,10 +132,11 @@ export function OnlineOrderReturnDialog({ order, onOpenChange, isSubmitting, onS
             </div>
           )}
         </div>
+        )}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-          <Button onClick={handleSubmit} disabled={isSubmitting}>
+          <Button onClick={handleSubmit} disabled={isSubmitting || order?.source === 'shopify'}>
             {isSubmitting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
             Registrar
           </Button>

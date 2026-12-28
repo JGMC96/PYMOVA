@@ -217,15 +217,19 @@ export function EcommercePanel() {
                           )}
                           {!closed && (
                             <>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={isSubmitting}
-                                onClick={() => setReturnOrder(order)}
-                              >
-                                <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
-                                Devolver
-                              </Button>
+                              {/* 0073: los pedidos de Shopify se devuelven en Shopify; el cambio de
+                                  talla en tienda, desde el Historial del TPV. */}
+                              {order.source !== 'shopify' && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={isSubmitting}
+                                  onClick={() => setReturnOrder(order)}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                                  Devolver
+                                </Button>
+                              )}
                               {canCancelOrder(order) && (
                                 <Button
                                   size="sm"

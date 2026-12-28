@@ -7,7 +7,7 @@ import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
-  EXCHANGE_TAG, exchangePartsMatch, findRefundLine, planExchangeRefundTransactions, planRefundTransactions, posRefundInput,
+  EXCHANGE_TAG, exchangePartsMatch, findRefundLine, isWebPaidAllocation, planExchangeRefundTransactions, planRefundTransactions, posRefundInput,
   refundAmountForReturn, shopifyTag, type ExchangeAllocationEntry, type ShopifyOrderTransaction,
 } from '../_shared/shopify-core.ts';
 import { sellerFirstName } from '../_shared/seller-name.ts';
@@ -175,7 +175,14 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
       const preferred = REFUND_GATEWAY[ret.refund_method ?? ''] ?? null;
       let plan: { parentId: string; gateway: string; amount: number }[] = [];
       let paymentCorrectedAt: string | null = null;
-      if (amount > 0 && ret.exchange_allocation?.length) {
+      if (amount > 0 && isWebPaidAllocation(ret.exchange_allocation)) {
+        // 0073: la venta la pagó un pedido web y su pedido de Shopify es de 0 €: el reembolso
+        // devuelve las líneas sin dinero (solo se puede volver a cambiar de talla).
+        if (!exchangePartsMatch(ret.exchange_allocation, amount)) {
+          throw new IntegrityError(`El reparto guardado del cambio no suma el importe de la devolución (${amount.toFixed(2)} €)`);
+        }
+        plan = [];
+      } else if (amount > 0 && ret.exchange_allocation?.length) {
         if (!exchangePartsMatch(ret.exchange_allocation, amount)) {
           throw new IntegrityError(`El reparto guardado del cambio no suma el importe de la devolución (${amount.toFixed(2)} €)`);
         }

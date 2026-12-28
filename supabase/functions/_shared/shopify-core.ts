@@ -699,6 +699,8 @@ export interface RestockedRefundLine {
   variantGid: string;
   locationGid: string;
   quantity: number;
+  /** Línea del pedido (gid://shopify/LineItem/…), para ver si ese par ya se cambió en tienda (0073). */
+  lineItemGid: string | null;
 }
 
 /**
@@ -716,6 +718,7 @@ export function restockedRefundLines(payload: unknown): RestockedRefundLine[] {
     const id = item.id;
     const location = item.location_id;
     const variant = (item.line_item as { variant_id?: unknown } | null)?.variant_id;
+    const lineItem = item.line_item_id ?? (item.line_item as { id?: unknown } | null)?.id;
     const quantity = Number(item.quantity);
     if (id == null || location == null || variant == null) continue;
     if (!Number.isInteger(quantity) || quantity <= 0) continue;
@@ -724,6 +727,7 @@ export function restockedRefundLines(payload: unknown): RestockedRefundLine[] {
       variantGid: `gid://shopify/ProductVariant/${variant}`,
       locationGid: `gid://shopify/Location/${location}`,
       quantity,
+      lineItemGid: lineItem == null ? null : `gid://shopify/LineItem/${lineItem}`,
     });
   }
   return lines;
@@ -1478,4 +1482,177 @@ export const PUSH_LEASE_MS = 2 * 60 * 1000;
 /** ¿Lo está enviando otra ejecución? Los que nunca se han intentado no lo están. */
 export function pushInFlight(row: { attempts: number; updated_at: string }, now: number): boolean {
   return row.attempts > 0 && now - new Date(row.updated_at).getTime() < PUSH_LEASE_MS;
+}
+
+// ── Cambio de talla de un pedido web (0073, opción B: sin reembolso en Shopify) ──────────────
+
+/** Forma del reparto guardado cuando el valor viene de un pedido web: «pagado en la web». */
+export const WEB_ORDER_METHOD = 'web_order';
+/** Etiqueta del pedido web cuyo par se cambió en la tienda. */
+export const WEB_EXCHANGE_TAG = 'Cambio en tienda';
+/** Etiqueta del pedido de 0 € de la talla nueva. */
+export const WEB_EXCHANGE_POS_TAG = 'pymova-cambio-web';
+
+/**
+ * ¿Lo pagó un pedido web? La venta de un cambio de un pedido web (y las que salen de volver a
+ * cambiarla) va a Shopify como pedido de 0 € sin cobros, y su devolución, sin transacciones.
+ */
+export function isWebPaidAllocation(allocation: ExchangeAllocationEntry[] | null | undefined): boolean {
+  return !!allocation?.length && allocation.every((e) => e.method === WEB_ORDER_METHOD);
+}
+
+/** Título del descuento del pedido de 0 €: «Cambio del pedido web #1T6560ES». */
+export function webExchangeDiscountTitle(orderNumber: string | null | undefined): string {
+  return `Cambio del pedido web ${orderNumber?.trim() || 'de Shopify'}`;
+}
+
+/**
+ * Descuento del pedido de 0 € de la talla nueva: el 100 % de las líneas, con el número del pedido
+ * web. Un porcentaje no deja céntimos sueltos: el precio va por unidad y redondeado, y con un
+ * importe fijo 2 pares por 100,01 € darían un pedido de 0,01 € sin cobro (revisión de la #122).
+ * Sin importe, sin descuento.
+ */
+export function webExchangeOrderDiscount(
+  orderNumber: string | null | undefined,
+  lineTotals: Array<number | string>,
+): { itemPercentageDiscountCode: { code: string; percentage: number } } | null {
+  const total = lineTotals.reduce<number>((sum, t) => sum + cents(t), 0);
+  if (total <= 0) return null;
+  return { itemPercentageDiscountCode: { code: webExchangeDiscountTitle(orderNumber), percentage: 100 } };
+}
+
+/** Marca de la línea de nota de un cambio en el pedido web: no se repite si se reintenta. */
+export function webExchangeMarker(returnId: string): string {
+  return `[X-${returnId.replace(/-/g, '').slice(0, 8)}]`;
+}
+
+/**
+ * Línea de la nota del pedido web: qué se cambió, cuándo y qué hacer si devuelve el par nuevo
+ * (hasta la parte 2: reembolsar sin «Reponer» y dar de alta la talla nueva a mano en Stockagile).
+ */
+export function webExchangeNoteLine(opts: {
+  returnId: string;
+  returnNumber: string;
+  saleNumber: string | null;
+  lines: Array<{ old?: string; new?: string; quantity: number | string }>;
+  exchangedAt: string | Date;
+}): string {
+  const fmt = (name: string, qty: number | string) => (Number(qty) > 1 ? `${Number(qty)} × ${name}` : name);
+  const olds = opts.lines.filter((l) => l.old).map((l) => fmt(l.old as string, l.quantity));
+  const news = opts.lines.filter((l) => l.new).map((l) => fmt(l.new as string, l.quantity));
+  return [
+    `${webExchangeMarker(opts.returnId)} Cambiado en tienda el ${madridDate(opts.exchangedAt)}`,
+    `(${opts.returnNumber}${opts.saleNumber ? `, ${opts.saleNumber}` : ''}):`,
+    `${olds.join(', ') || 'par devuelto'} por ${news.join(', ') || 'otra talla'}.`,
+    'Si devuelve el par nuevo: reembolsar sin «Reponer» y dar de alta esa talla a mano en Stockagile.',
+  ].join(' ');
+}
+
+/** Pedido web leído para un cambio de talla (shopify-web-order). Importes en shopMoney. */
+export interface WebExchangeOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  cancelledAt: string | null;
+  tags?: string[] | null;
+  taxesIncluded: boolean;
+  currentTotalTaxSet: { shopMoney: { amount: string } } | null;
+  lineItems: {
+    nodes: Array<{
+      id: string;
+      name: string;
+      quantity: number;
+      refundableQuantity: number;
+      unfulfilledQuantity: number;
+      isGiftCard: boolean;
+      variant: { id: string } | null;
+    }>;
+  };
+  refunds: Array<{
+    totalRefundedSet: { shopMoney: { amount: string } } | null;
+    refundLineItems: { nodes: Array<{ quantity: number }> };
+    refundShippingLines?: { nodes: Array<{ subtotalAmountSet: { shopMoney: { amount: string } }; taxAmountSet?: { shopMoney: { amount: string } } | null }> } | null;
+  }>;
+}
+
+export interface WebExchangeLineRef {
+  line_gid: string;
+  variant_gid: string | null;
+  product_name: string;
+  quantity: number;
+  refundable_quantity: number;
+  unfulfilled_quantity: number;
+  paid_total: number;
+  paid_quantity: number;
+  blocked_reason: string | null;
+}
+
+/**
+ * Qué se puede cambiar de un pedido web (plan del 28/12, §6 y §11.5). Bloquea el pedido entero si
+ * está cancelado, es una venta de la caja, no lleva IVA o tiene un reembolso solo de dinero (salvo
+ * el del envío), y cada línea si es tarjeta regalo, no se ha entregado, ya está devuelta o no tiene
+ * talla. Lo pagado por línea viene de suggestedRefund (importe exacto de las unidades que quedan):
+ * `paid` da, por id de línea, el importe de sus refundableQuantity unidades.
+ */
+export function webExchangeLineRefs(order: WebExchangeOrder, paid: Map<string, number>): {
+  blocked: string | null;
+  lines: WebExchangeLineRef[];
+} {
+  let blocked: string | null = null;
+  const tags = (order.tags ?? []).map((t) => t.trim().toLowerCase());
+  if (order.cancelledAt) blocked = 'El pedido está cancelado';
+  else if (tags.includes('pymova-tpv')) blocked = 'Es una venta de la tienda: usa «Cambiar talla» en su ticket';
+  else if (!order.taxesIncluded || cents(order.currentTotalTaxSet?.shopMoney.amount) <= 0) {
+    blocked = 'Pedido sin IVA (Canarias o fuera de la UE): hazlo a mano';
+  } else {
+    const moneyOnly = (order.refunds ?? []).some((r) => {
+      const units = (r.refundLineItems?.nodes ?? []).reduce((n, l) => n + Number(l.quantity || 0), 0);
+      if (units > 0) return false;
+      const shipping = (r.refundShippingLines?.nodes ?? []).reduce(
+        (n, s) => n + cents(s.subtotalAmountSet?.shopMoney.amount) + cents(s.taxAmountSet?.shopMoney.amount), 0);
+      return cents(r.totalRefundedSet?.shopMoney.amount) - shipping > 1;
+    });
+    if (moneyOnly) blocked = 'Este pedido tiene un reembolso de dinero: hazlo a mano';
+  }
+
+  const lines = order.lineItems.nodes.map((l): WebExchangeLineRef => {
+    let reason = blocked;
+    if (!reason) {
+      if (l.isGiftCard) reason = 'Es una tarjeta regalo: no se cambia';
+      else if (l.unfulfilledQuantity > 0) reason = 'Aún no se ha entregado: no se puede cambiar en la tienda';
+      else if (l.refundableQuantity <= 0) reason = 'Ya está devuelto en la web';
+      else if (!l.variant?.id) reason = 'Artículo sin talla en Shopify';
+      // Sin lo pagado, el cambio iría a 0 € y sin la marca «pagado en la web».
+      else if (!paid.has(l.id)) reason = 'No se ha podido leer lo pagado: vuelve a abrirlo';
+    }
+    const amount = paid.get(l.id) ?? 0;
+    return {
+      line_gid: l.id,
+      variant_gid: l.variant?.id ?? null,
+      product_name: l.name,
+      quantity: l.quantity,
+      refundable_quantity: Math.max(l.refundableQuantity, 0),
+      unfulfilled_quantity: Math.max(l.unfulfilledQuantity, 0),
+      paid_total: Math.max(cents(amount), 0) / 100,
+      paid_quantity: Math.max(l.refundableQuantity, 0),
+      blocked_reason: reason,
+    };
+  });
+  return { blocked, lines };
+}
+
+/**
+ * Lo pagado por línea según suggestedRefund. Con taxesIncluded, subtotalSet ya lleva el IVA y los
+ * descuentos (comprobado por el chat de Shopify en 25 pedidos); si no, se suma totalTaxSet.
+ */
+export function suggestedPaidByLine(
+  suggested: { refundLineItems: Array<{ lineItem: { id: string }; subtotalSet: { shopMoney: { amount: string } }; totalTaxSet?: { shopMoney: { amount: string } } | null }> } | null | undefined,
+  taxesIncluded: boolean,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const r of suggested?.refundLineItems ?? []) {
+    const c = cents(r.subtotalSet?.shopMoney.amount) + (taxesIncluded ? 0 : cents(r.totalTaxSet?.shopMoney.amount));
+    out.set(r.lineItem.id, ((out.get(r.lineItem.id) ?? 0) * 100 + c) / 100);
+  }
+  return out;
 }

@@ -140,7 +140,7 @@ export async function processEvent(
     // Devolución o cancelación web repuesta en Shopify: Stockagile no se entera y, al copiar su
     // cifra, el par se perdía. Se le manda el +1 (docs/STOCK.md).
     const restockNote = topic === 'refunds/create'
-      ? await queueRefundRestockForStockagile(admin, event.business_id, payload)
+      ? await queueRefundRestockForStockagile(admin, event.business_id, payload, data.order)
       : '';
     return { status: 'processed', message: `${topic} · ${data.order.name}${customerNote}${restockNote}` };
   }
@@ -211,21 +211,62 @@ export async function processEvent(
  * en Shopify, en el almacén de su ubicación. Shopify ya tiene el +1 (lo puso al reembolsar):
  * PYMOVA no le manda nada, y su cifra no lo cuenta como pendiente (no es de stock_movements).
  * Idempotente: el mismo aviso repetido no encola otro. Devuelve una nota para el mensaje.
+ *
+ * 0073: si el par ya se cambió en la tienda (cambio de talla de un pedido web, sin reembolso en
+ * Shopify), ese par ya volvió al stock: el reembolso con «Reponer» lo suma otra vez. Para esos
+ * pares de más no va el +1 a Stockagile, y apply_refund_after_exchange encola un −N en Shopify,
+ * en la ubicación del reembolso, y lo avisa en «Problemas de Shopify».
  */
 async function queueRefundRestockForStockagile(
   admin: SupabaseClient,
   businessId: string,
   payload: Record<string, unknown>,
+  order: ShopifyAdminOrder,
 ): Promise<string> {
   const lines = restockedRefundLines(payload);
   if (lines.length === 0) return '';
+
+  // Lo que Shopify aún deja reembolsar de cada línea, leído ahora en el pedido.
+  const refundable = new Map<string, number>();
+  for (const e of order.lineItems?.edges ?? []) {
+    if (typeof e.node.refundableQuantity === 'number') refundable.set(e.node.id, e.node.refundableQuantity);
+  }
+  const excessByRefundLine = new Map<string, number>();
+  const candidates = lines.filter((l) => l.lineItemGid && refundable.has(l.lineItemGid));
+  if (candidates.length > 0) {
+    const sources = new Map<string, string>();
+    const rows = [];
+    for (const l of candidates) {
+      const source = await refundLineSourceId(l.refundLineId);
+      sources.set(source, l.refundLineId);
+      rows.push({
+        refund_line_source: source,
+        line_gid: l.lineItemGid,
+        location_gid: l.locationGid,
+        quantity: l.quantity,
+        refundable_now: refundable.get(l.lineItemGid as string),
+      });
+    }
+    const { data: overlaps, error: overlapError } = await admin.rpc('apply_refund_after_exchange', {
+      _business_id: businessId,
+      _order_gid: order.id,
+      _lines: rows,
+    });
+    if (overlapError) throw overlapError;
+    for (const o of (overlaps ?? []) as { refund_line_source: string; excess: number }[]) {
+      const id = sources.get(o.refund_line_source);
+      if (id && o.excess > 0) excessByRefundLine.set(id, o.excess);
+    }
+  }
+  const excess = [...excessByRefundLine.values()].reduce((n, q) => n + q, 0);
+  const excessNote = excess ? ` · ${excess} ya cambiado${excess === 1 ? '' : 's'} en tienda: −${excess} en Shopify` : '';
 
   const { data: stockagile } = await admin
     .from('stockagile_connections')
     .select('enabled')
     .eq('business_id', businessId)
     .maybeSingle();
-  if (!stockagile?.enabled) return '';
+  if (!stockagile?.enabled) return excessNote;
 
   // Talla de PYMOVA por su id de Shopify (nunca por SKU).
   const { data: levels, error: levelsError } = await admin
@@ -242,16 +283,18 @@ async function queueRefundRestockForStockagile(
   const rows = [];
   let missing = 0;
   for (const line of lines) {
+    const quantity = line.quantity - (excessByRefundLine.get(line.refundLineId) ?? 0);
+    if (quantity <= 0) continue;
     const match = local.get(line.variantGid);
     if (!match) {
-      missing += line.quantity;
+      missing += quantity;
       continue;
     }
     rows.push({
       business_id: businessId,
       local_product_id: match.local_product_id,
       local_variant_id: match.local_variant_id,
-      quantity: line.quantity,
+      quantity,
       reason: 'web_return',
       source_table: REFUND_RESTOCK_SOURCE,
       source_id: await refundLineSourceId(line.refundLineId),
@@ -268,6 +311,7 @@ async function queueRefundRestockForStockagile(
   return [
     sent ? ` · +${sent} a Stockagile` : '',
     missing ? ` · ${missing} sin emparejar en PYMOVA (no van a Stockagile)` : '',
+    excessNote,
   ].join('');
 }
 

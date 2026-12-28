@@ -12,12 +12,16 @@
 // «Cambio de talla» y el ticket y el pedido de origen en la nota.
 // Corregir ticket (0071): después de las ventas, avisa en el pedido de cada forma de pago corregida
 // (etiqueta «Pago corregido» y una línea en la nota). Los cobros del pedido no se tocan.
+// Cambio de talla de un pedido web (0073): la venta de la talla nueva es un pedido de 0 € sin cobros,
+// con un descuento «Cambio del pedido web #…»; y el pedido web recibe la etiqueta «Cambio en tienda»
+// y una línea en la nota. El pedido web no se reembolsa.
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
   appendCorrectionNote, correctionMarker, EXCHANGE_TAG, exchangePartsMatch, exchangeSaleTransactions, expectedSaleTransactions,
+  isWebPaidAllocation, WEB_EXCHANGE_POS_TAG, WEB_EXCHANGE_TAG, webExchangeMarker, webExchangeNoteLine, webExchangeOrderDiscount,
   orderPaymentsMatch, PAYMENT_CORRECTED_TAG, paymentCorrectionNoteLine, POS_PAYMENT_GATEWAY, posLineTaxes, posOrderAttributes,
   posOrderSearchQuery, posSaleTransactions, posTicketTags, POS_TAX_TITLE, type ExchangeAllocationEntry, type PaymentCorrectionValue,
   type ShopifyOrderTransaction,
@@ -65,6 +69,12 @@ const ORDER_PAYMENTS = `
   }
 `;
 
+const ORDER_NOTE = `
+  query PosWebOrderNote($id: ID!) {
+    order(id: $id) { id note }
+  }
+`;
+
 const ORDER_NOTE_UPDATE = `
   mutation PosOrderNote($input: OrderInput!) {
     orderUpdate(input: $input) {
@@ -98,6 +108,17 @@ interface CorrectionRow {
   old_value: PaymentCorrectionValue | null;
   new_value: PaymentCorrectionValue | null;
   reason: string | null;
+  created_at: string;
+  attempts: number;
+}
+
+interface WebNoteRow {
+  id: string;
+  return_number: string;
+  order_gid: string;
+  order_number: string;
+  sale_number: string | null;
+  lines: Array<{ old?: string; new?: string; quantity: number }>;
   created_at: string;
   attempts: number;
 }
@@ -231,6 +252,66 @@ async function sendCorrectionNotes(admin: SupabaseClient, businessId: string): P
   return { notes_done: done, notes_not_needed: notNeeded, notes_failed: failed };
 }
 
+/**
+ * Avisa en cada pedido web de los pares cambiados en la tienda (0073): etiqueta «Cambio en tienda»
+ * y una línea en la nota con su marca (si la nota ya la lleva, no se repite). El pedido no se
+ * reembolsa. Si falla, se reintenta hasta 5 veces y queda en los problemas («cambio_web»).
+ */
+async function sendWebExchangeNotes(admin: SupabaseClient, businessId: string): Promise<Record<string, number>> {
+  const { data: claimed, error: claimError } = await admin.rpc('claim_web_exchange_notes', {
+    _business_id: businessId,
+    _limit: BATCH_SIZE,
+  });
+  if (claimError) throw claimError;
+  const rows = (claimed ?? []) as WebNoteRow[];
+  let done = 0;
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      const data = await shopifyGraphql<{ order: { id: string; note: string | null } | null }>(
+        ORDER_NOTE, { id: row.order_gid }, { requiredScopes: ['read_orders'] },
+      );
+      if (!data.order) throw new Error('El pedido web ya no existe en Shopify');
+
+      const tagged = await shopifyGraphql<{ tagsAdd: { userErrors: { message: string }[] } }>(
+        TAGS_ADD, { id: row.order_gid, tags: [WEB_EXCHANGE_TAG] }, { requiredScopes: ['write_orders'] },
+      );
+      const tagErrors = tagged.tagsAdd?.userErrors ?? [];
+      if (tagErrors.length) throw new Error(tagErrors.map((e) => e.message).join('; '));
+
+      const note = appendCorrectionNote(data.order.note, webExchangeNoteLine({
+        returnId: row.id,
+        returnNumber: row.return_number,
+        saleNumber: row.sale_number,
+        lines: row.lines ?? [],
+        exchangedAt: row.created_at,
+      }), webExchangeMarker(row.id));
+      if (note !== null) {
+        const updated = await shopifyGraphql<{ orderUpdate: { userErrors: { message: string }[] } }>(
+          ORDER_NOTE_UPDATE, { input: { id: row.order_gid, note } }, { requiredScopes: ['write_orders'] },
+        );
+        const noteErrors = updated.orderUpdate?.userErrors ?? [];
+        if (noteErrors.length) throw new Error(noteErrors.map((e) => e.message).join('; '));
+      }
+
+      await admin.from('sale_returns').update({
+        web_note_status: 'done', web_note_error: null, web_note_claimed_at: null, web_note_attempts: row.attempts + 1,
+      }).eq('id', row.id);
+      done++;
+    } catch (error) {
+      const attempts = row.attempts + 1;
+      await admin.from('sale_returns').update({
+        web_note_status: attempts >= MAX_ATTEMPTS ? 'failed' : 'pending',
+        web_note_error: error instanceof Error ? error.message : 'Error desconocido',
+        web_note_attempts: attempts,
+        web_note_claimed_at: null,
+      }).eq('id', row.id);
+      failed++;
+    }
+  }
+  return { web_notes_done: done, web_notes_failed: failed };
+}
+
 /** Envía a Shopify las ventas pendientes de un negocio y después los avisos de pago corregido. */
 async function processBusiness(admin: SupabaseClient, businessId: string): Promise<Record<string, unknown>> {
   // Solo la conexión de la tienda de este despliegue (S1): un dominio cualquiera no basta.
@@ -255,8 +336,14 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
   } catch (error) {
     notes = { notes_error: error instanceof Error ? error.message : 'Error' };
   }
+  let webNotes: Record<string, unknown>;
+  try {
+    webNotes = await sendWebExchangeNotes(admin, businessId);
+  } catch (error) {
+    webNotes = { web_notes_error: error instanceof Error ? error.message : 'Error' };
+  }
   if (salesError) throw salesError;
-  return { ...result, ...notes };
+  return { ...result, ...notes, ...webNotes };
 }
 
 /** Envía a Shopify las ventas pendientes de un negocio. */
@@ -350,17 +437,40 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
 
   // Ticket y pedido de origen de cada cambio de talla, para la nota y los detalles del pedido.
   const exchangeReturnIds = sales.map((s) => s.exchange_return_id).filter((v): v is string => !!v);
-  const exchangeOrigins = new Map<string, { sale_number: string; shopify_order_name: string | null }>();
+  const exchangeOrigins = new Map<string, { sale_number: string | null; shopify_order_name: string | null; web_order: string | null }>();
   if (exchangeReturnIds.length) {
+    // El origen es un ticket de la tienda o, desde la 0073, un pedido web.
     const { data: origins, error: originsError } = await admin
       .from('sale_returns')
-      .select('id, sales!inner(sale_number, shopify_order_name)')
+      .select('id, sales(sale_number, shopify_order_name), online_orders(order_number)')
       .in('id', exchangeReturnIds);
     if (originsError) throw originsError;
-    for (const o of (origins ?? []) as unknown as { id: string; sales: { sale_number: string; shopify_order_name: string | null } }[]) {
-      exchangeOrigins.set(o.id, o.sales);
+    for (const o of (origins ?? []) as unknown as {
+      id: string;
+      sales: { sale_number: string; shopify_order_name: string | null } | null;
+      online_orders: { order_number: string } | null;
+    }[]) {
+      exchangeOrigins.set(o.id, {
+        sale_number: o.sales?.sale_number ?? null,
+        shopify_order_name: o.sales?.shopify_order_name ?? null,
+        web_order: o.online_orders?.order_number ?? null,
+      });
     }
   }
+  // Un cambio pagado en la web (0073): el pedido web de origen, siguiendo la cadena si se volvió a cambiar.
+  const webOrderOf = async (sale: SaleRow): Promise<string | null> => {
+    let returnId = sale.exchange_return_id;
+    for (let i = 0; returnId && i < 10; i++) {
+      const known = exchangeOrigins.get(returnId);
+      if (known?.web_order) return known.web_order;
+      const { data } = await admin.from('sale_returns')
+        .select('online_orders(order_number), sales(exchange_return_id)').eq('id', returnId).maybeSingle();
+      const row = data as unknown as { online_orders: { order_number: string } | null; sales: { exchange_return_id: string | null } | null } | null;
+      if (row?.online_orders?.order_number) return row.online_orders.order_number;
+      returnId = row?.sales?.exchange_return_id ?? null;
+    }
+    return null;
+  };
 
   let created = 0;
   let linked = 0;
@@ -381,8 +491,11 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
       }
 
       const lines = sale.sale_items.filter((i) => i.quantity > 0);
+      // Pagado en la web (0073): pedido de 0 €, sin IVA ni cobros; lo pagado va como descuento.
+      const webPaid = isWebPaidAllocation(sale.exchange_allocation);
+      const webOrder = webPaid ? await webOrderOf(sale) : null;
       // El IVA va dentro del precio (taxesIncluded): el total del pedido no cambia.
-      const taxes = posLineTaxes(lines.map((i) => Number(i.total)), taxRate, sale.tax);
+      const taxes = webPaid ? lines.map(() => 0) : posLineTaxes(lines.map((i) => Number(i.total)), taxRate, sale.tax);
       const lineItems = lines.map((i, n) => {
         const variant = (i.variant_id && byVariant.get(i.variant_id)) || (i.product_id && byProduct.get(i.product_id));
         const unit = Number(i.total) / i.quantity;
@@ -396,11 +509,13 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
       const gateway = PAYMENT_LABEL[sale.payment_method ?? ''] ?? sale.payment_method ?? 'Tienda';
       const seller = sale.seller_employee_id ? sellerNames.get(sale.seller_employee_id) ?? null : null;
       const origin = sale.exchange_return_id ? exchangeOrigins.get(sale.exchange_return_id) ?? null : null;
-      const exchangeNote = sale.exchange_return_id
-        ? `${EXCHANGE_TAG} del ticket ${origin?.sale_number ?? '¿?'}${origin?.shopify_order_name ? ` (pedido ${origin.shopify_order_name})` : ''}`
-        : null;
+      const exchangeNote = !sale.exchange_return_id
+        ? null
+        : origin?.web_order
+          ? `${EXCHANGE_TAG} del pedido web ${origin.web_order}`
+          : `${EXCHANGE_TAG} del ticket ${origin?.sale_number ?? '¿?'}${origin?.shopify_order_name ? ` (pedido ${origin.shopify_order_name})` : ''}${webOrder ? ` · pagado en el pedido web ${webOrder}` : ''}`;
       const attributes = posOrderAttributes(sale.sale_number, seller);
-      if (origin) attributes.push({ key: 'Cambio de', value: origin.sale_number });
+      if (origin) attributes.push({ key: 'Cambio de', value: origin.web_order ?? origin.sale_number ?? '¿?' });
       const order: Record<string, unknown> = {
         currency,
         lineItems,
@@ -410,7 +525,10 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
         processedAt: sale.created_at,
         sourceIdentifier: sale.id,
         // El número de ticket va como etiqueta para buscar el pedido con el código de barras.
-        tags: [POS_TAG, 'Venta en tienda', ...(sale.exchange_return_id ? [EXCHANGE_TAG] : []), ...posTicketTags(sale.sale_number, seller)],
+        tags: [
+          POS_TAG, 'Venta en tienda', ...(sale.exchange_return_id ? [EXCHANGE_TAG] : []), ...(webPaid ? [WEB_EXCHANGE_POS_TAG] : []),
+          ...posTicketTags(sale.sale_number, seller),
+        ],
         customAttributes: attributes,
         note: [
           `Venta en tienda Pymova ${sale.sale_number}`,
@@ -423,7 +541,16 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
       // Una venta de 0 € va sin cobros: queda como pagada solo con financialStatus.
       // Un cambio de talla: el valor devuelto con las pasarelas del ticket original y la diferencia
       // cobrada con la suya (nunca la forma «exchange», que en Shopify no existe).
-      const exchangeParts = sale.exchange_return_id
+      if (webPaid) {
+        const nonExchange = (paymentsBySale.get(sale.id) ?? []).filter((p) => p.method !== 'exchange' && Number(p.amount) > 0);
+        if (nonExchange.length) throw new Error('Un cambio pagado en la web no puede llevar otros cobros');
+        if (!exchangePartsMatch(sale.exchange_allocation, Number(sale.total))) {
+          throw new Error(`El reparto del cambio no suma el total de la venta (${Number(sale.total).toFixed(2)} €)`);
+        }
+        const discount = webExchangeOrderDiscount(webOrder, lines.map((i) => Number(i.total)));
+        if (discount) order.discountCode = discount;
+      }
+      const exchangeParts = sale.exchange_return_id && !webPaid
         ? exchangeSaleTransactions(sale.exchange_allocation, paymentsBySale.get(sale.id) ?? [])
         : null;
       const mixed = exchangeParts ?? (sale.payment_method === 'mixed'
@@ -436,7 +563,7 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
       if (exchangeParts && !exchangePartsMatch(exchangeParts, Number(sale.total))) {
         throw new Error(`Los cobros del cambio de talla no suman el total de la venta (${Number(sale.total).toFixed(2)} €)`);
       }
-      const transactions = posSaleTransactions(Number(sale.total), Number(sale.voucher_amount ?? 0), mixed ?? gateway);
+      const transactions = webPaid ? [] : posSaleTransactions(Number(sale.total), Number(sale.voucher_amount ?? 0), mixed ?? gateway);
       if (transactions.length > 0) {
         order.transactions = transactions.map((t) => ({
           kind: 'SALE', status: 'SUCCESS', gateway: t.gateway, amountSet: money(t.amount),
