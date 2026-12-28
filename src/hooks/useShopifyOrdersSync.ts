@@ -43,7 +43,17 @@ interface OrdersSyncSummary {
 async function invoke<T>(body: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.functions.invoke('shopify-orders', { body });
   if (error) {
-    const message = (data as { error?: string } | null)?.error ?? error.message;
+    let message = (data as { error?: string } | null)?.error ?? error.message;
+    // En los errores (4xx, 5xx) el motivo viene en el cuerpo de la respuesta.
+    const context = (error as { context?: Response }).context;
+    if (context && typeof context.json === 'function') {
+      try {
+        const body = await context.clone().json();
+        if (typeof body?.error === 'string') message = body.error;
+      } catch {
+        // Sin cuerpo JSON: se conserva el mensaje original.
+      }
+    }
     throw new Error(message);
   }
   if (data && typeof data === 'object' && 'error' in (data as Record<string, unknown>)) {
@@ -230,7 +240,6 @@ export async function pushShopifyOrderStatus(params: {
   orderId: string;
   status: string;
   trackingNumber?: string | null;
-  refund?: boolean;
 }) {
   return invoke({
     action: 'push-status',
@@ -238,7 +247,23 @@ export async function pushShopifyOrderStatus(params: {
     order_id: params.orderId,
     status: params.status,
     tracking_number: params.trackingNumber ?? null,
-    refund: params.refund ?? false,
+  });
+}
+
+/** Cancela el pedido en Shopify (y lo reembolsa si `refund`). Necesita la autorización con PIN. */
+export async function cancelShopifyOrder(params: {
+  businessId: string;
+  orderId: string;
+  refund: boolean;
+  authorizationId: string;
+}) {
+  return invoke<{ ok: boolean; confirmed?: boolean; skipped?: string }>({
+    action: 'push-status',
+    business_id: params.businessId,
+    order_id: params.orderId,
+    status: 'cancelled',
+    refund: params.refund,
+    authorization_id: params.authorizationId,
   });
 }
 

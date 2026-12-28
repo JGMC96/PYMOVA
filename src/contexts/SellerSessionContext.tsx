@@ -50,6 +50,8 @@ export interface SellerDialogState {
   /** Solo en 'authorize': qué se autoriza y, si es un descuento, el %. */
   action?: PosAction;
   amount?: number;
+  /** Explicación a medida; si no, la de la acción. */
+  detail?: string;
 }
 
 interface SellerSessionValue {
@@ -68,7 +70,7 @@ interface SellerSessionValue {
   /** ¿Puede hacerlo esa persona sin autorización? Sin dependientes con PIN, siempre. */
   can: (seller: StoredSeller | null, action: PosAction, amount?: number) => boolean;
   /** Pide el PIN de alguien con permiso; devuelve el id de la autorización o null si se cancela. */
-  authorize: (action: PosAction, purpose: string, amount?: number) => Promise<string | null>;
+  authorize: (action: PosAction, purpose: string, amount?: number, detail?: string) => Promise<string | null>;
   /** Quién puede autorizar una acción. */
   authorizersFor: (action: PosAction, amount?: number) => PosEmployee[];
   authorizeWithPin: (employeeId: string, pin: string) => Promise<PinResult>;
@@ -218,11 +220,11 @@ export function SellerSessionProvider({ children }: { children: ReactNode }) {
     [requiresSeller, permissionsOf],
   );
 
-  const authorize = useCallback((action: PosAction, purpose: string, amount?: number): Promise<string | null> => {
+  const authorize = useCallback((action: PosAction, purpose: string, amount?: number, detail?: string): Promise<string | null> => {
     pendingAuth.current?.(null);
     return new Promise<string | null>((resolve) => {
       pendingAuth.current = resolve;
-      setDialog({ mode: 'authorize', purpose, action, amount });
+      setDialog({ mode: 'authorize', purpose, action, amount, detail });
     });
   }, []);
 

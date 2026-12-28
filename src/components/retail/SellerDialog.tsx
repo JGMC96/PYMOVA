@@ -81,6 +81,7 @@ export function SellerDialog() {
             action={dialog.action}
             amount={dialog.amount ?? 0}
             purpose={purpose}
+            detail={dialog.detail}
             options={authorizersFor(dialog.action, dialog.amount ?? 0)}
             onAuthorize={authorizeWithPin}
           />
@@ -403,12 +404,14 @@ function AuthorizeStep({
   action,
   amount,
   purpose,
+  detail,
   options,
   onAuthorize,
 }: {
   action: PosAction;
   amount: number;
   purpose: string;
+  detail?: string;
   options: PosEmployee[];
   onAuthorize: (employeeId: string, pin: string) => Promise<PinAnswer>;
 }) {
@@ -438,7 +441,7 @@ function AuthorizeStep({
         </DialogTitle>
         <DialogDescription>
           {purpose ? `${purpose.charAt(0).toUpperCase()}${purpose.slice(1)}. ` : ''}
-          {ACTION_TEXT[action](amount)}
+          {detail ?? ACTION_TEXT[action](amount)}
         </DialogDescription>
       </DialogHeader>
       {options.length === 0 ? (

@@ -8,6 +8,8 @@ import {
   ORDERS_QUERY,
   type ShopifyAdminOrder,
 } from '../_shared/shopify-admin.ts';
+import { cancelShopifyOrder, CancelOrderError } from '../_shared/shopify-cancel.ts';
+import { sellerFirstName } from '../_shared/seller-name.ts';
 import { upsertShopifyCustomers } from '../_shared/shopify-customers-db.ts';
 import { historyBuyers } from '../_shared/shopify-history.ts';
 
@@ -400,19 +402,39 @@ Deno.serve(async (req) => {
       }
 
       if (status === 'cancelled') {
-        const withRefund = body.refund === true;
-        const result = await adminGraphql<{
-          orderCancel: { userErrors: Array<{ message: string }> };
-        }>(
-          `mutation Cancel($orderId: ID!, $refund: Boolean!) {
-             orderCancel(orderId: $orderId, reason: OTHER, refund: $refund, restock: true, notifyCustomer: true) {
-               userErrors { message }
-             }
-           }`,
-          { orderId: order.external_id, refund: withRefund },
-        );
-        const errors = result.orderCancel?.userErrors ?? [];
-        if (errors.length) throw new Error(errors.map((e) => e.message).join(', '));
+        const authorizationId = String(body.authorization_id ?? '');
+        try {
+          const { confirmed } = await cancelShopifyOrder(
+            { orderId: order.external_id, refund: body.refund === true },
+            {
+              graphql: adminGraphql,
+              wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+              // Las mismas condiciones que consume_authorization (0030), que solo sirve dentro de una RPC.
+              consumeAuthorization: async () => {
+                if (!authorizationId) return null;
+                const now = new Date().toISOString();
+                const { data: used, error } = await admin
+                  .from('pos_authorizations')
+                  .update({ used_at: now })
+                  .eq('id', authorizationId)
+                  .eq('business_id', businessId)
+                  .eq('action', 'return')
+                  .eq('requested_by', userData.user.id)
+                  .is('used_at', null)
+                  .gt('expires_at', now)
+                  .select('employee_id')
+                  .maybeSingle();
+                if (error || !used) return null;
+                const { data: name } = await admin.rpc('employee_display_name', { _employee_id: used.employee_id });
+                return { name: sellerFirstName(name as string | null) };
+              },
+            },
+          );
+          return json({ ok: true, confirmed });
+        } catch (err) {
+          if (err instanceof CancelOrderError) return json({ error: err.message }, err.status);
+          throw err;
+        }
       }
 
       return json({ ok: true });
