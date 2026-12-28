@@ -300,6 +300,57 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar talla de un pedido web (0073)', () 
     expect(problemas).toHaveLength(1);
     expect(problemas[0].state).toBe('notice');
     expect(problemas[0].error).toContain('Stockagile');
+    // El −1 aún está en la cola: el aviso no dice que ya se ha quitado.
+    expect(problemas[0].error).toContain('se van a quitar 1 de más en Shopify (pendiente de envío)');
+  });
+
+  // Revisión de Shopify de la #122: el vaciado de la cola de avisos no los reclama, así que dos
+  // ejecuciones pueden coincidir. La primera tiene el pedido bloqueado; la segunda espera.
+  const aLaVez = async <T,>(primera: (t: Sql) => Promise<T>, segunda: () => Promise<T>) => {
+    let soltar!: () => void;
+    const puerta = new Promise<void>((r) => { soltar = r; });
+    const uno = sql.begin(async (t) => {
+      const r = await primera(t as unknown as Sql);
+      await puerta;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const dos = segunda();
+    await new Promise((r) => setTimeout(r, 300));
+    soltar();
+    return Promise.all([uno, dos]);
+  };
+
+  it('a la vez · el mismo aviso dos veces: los dos dicen que sobra 1 (nada a Stockagile) y sale un solo −1', async () => {
+    const pedido = await pedidoWeb([{ line_gid: 'gid://shopify/LineItem/70', talla: '37', pagado: 100 }]);
+    await cambiar(pedido.id, [{ line_gid: 'gid://shopify/LineItem/70', quantity: 1, new_variant_id: talla['38'] }]);
+    const desde = await ahora();
+    const lineas = sql.json([{
+      refund_line_source: '00000000-0000-5000-8000-000000000070', line_gid: 'gid://shopify/LineItem/70',
+      location_gid: TIENDA, quantity: 1, refundable_now: 0,
+    }] as never);
+    const llamar = (t: Sql) => t<{ excess: number }[]>`
+      SELECT excess FROM public.apply_refund_after_exchange(${negocio}, ${pedido.gid}, ${lineas}::jsonb)`;
+    const [a, b] = await aLaVez(llamar, () => llamar(sql));
+    expect(a).toEqual([{ excess: 1 }]);
+    expect(b).toEqual([{ excess: 1 }]);
+    expect((await envios(desde)).filter((e) => e.origen === 'shopify_refund_exchange_overlaps')).toHaveLength(1);
+  });
+
+  it('a la vez · dos reembolsos de la misma línea (2 pares, 1 cambiado): un solo −1', async () => {
+    const pedido = await pedidoWeb([{ line_gid: 'gid://shopify/LineItem/71', talla: '37', cantidad: 2, pagado: 200 }]);
+    await cambiar(pedido.id, [{ line_gid: 'gid://shopify/LineItem/71', quantity: 1, new_variant_id: talla['38'] }]);
+    const desde = await ahora();
+    const llamar = (t: Sql, n: string) => t<{ excess: number }[]>`
+      SELECT excess FROM public.apply_refund_after_exchange(${negocio}, ${pedido.gid}, ${sql.json([{
+        refund_line_source: `00000000-0000-5000-8000-00000000007${n}`, line_gid: 'gid://shopify/LineItem/71',
+        location_gid: TIENDA, quantity: 1, refundable_now: 0,
+      }] as never)}::jsonb)`;
+    const [a, b] = await aLaVez((t) => llamar(t, '2'), () => llamar(sql, '3'));
+    expect([...a, ...b].reduce((n, r) => n + r.excess, 0)).toBe(1);
+    expect((await envios(desde)).filter((e) => e.origen === 'shopify_refund_exchange_overlaps')).toEqual([
+      { variante: talla['37'], delta: -1, origen: 'shopify_refund_exchange_overlaps', ubicacion: TIENDA },
+    ]);
   });
 
   it('aviso en el pedido web: se reclama una vez, y si falla sale en «Problemas de Shopify» y se reintenta', async () => {

@@ -1507,22 +1507,18 @@ export function webExchangeDiscountTitle(orderNumber: string | null | undefined)
 }
 
 /**
- * Descuento del pedido de 0 € de la talla nueva: lo pagado en la web, que es la suma de las
- * líneas (cada línea va a lo pagado por unidad). Sin importe, sin descuento.
+ * Descuento del pedido de 0 € de la talla nueva: el 100 % de las líneas, con el número del pedido
+ * web. Un porcentaje no deja céntimos sueltos: el precio va por unidad y redondeado, y con un
+ * importe fijo 2 pares por 100,01 € darían un pedido de 0,01 € sin cobro (revisión de la #122).
+ * Sin importe, sin descuento.
  */
 export function webExchangeOrderDiscount(
   orderNumber: string | null | undefined,
   lineTotals: Array<number | string>,
-  currency: string,
-): { itemFixedDiscountCode: { code: string; amountSet: { shopMoney: { amount: string; currencyCode: string } } } } | null {
+): { itemPercentageDiscountCode: { code: string; percentage: number } } | null {
   const total = lineTotals.reduce<number>((sum, t) => sum + cents(t), 0);
   if (total <= 0) return null;
-  return {
-    itemFixedDiscountCode: {
-      code: webExchangeDiscountTitle(orderNumber),
-      amountSet: { shopMoney: { amount: (total / 100).toFixed(2), currencyCode: currency } },
-    },
-  };
+  return { itemPercentageDiscountCode: { code: webExchangeDiscountTitle(orderNumber), percentage: 100 } };
 }
 
 /** Marca de la línea de nota de un cambio en el pedido web: no se repite si se reintenta. */
@@ -1626,6 +1622,8 @@ export function webExchangeLineRefs(order: WebExchangeOrder, paid: Map<string, n
       else if (l.unfulfilledQuantity > 0) reason = 'Aún no se ha entregado: no se puede cambiar en la tienda';
       else if (l.refundableQuantity <= 0) reason = 'Ya está devuelto en la web';
       else if (!l.variant?.id) reason = 'Artículo sin talla en Shopify';
+      // Sin lo pagado, el cambio iría a 0 € y sin la marca «pagado en la web».
+      else if (!paid.has(l.id)) reason = 'No se ha podido leer lo pagado: vuelve a abrirlo';
     }
     const amount = paid.get(l.id) ?? 0;
     return {
@@ -1643,7 +1641,10 @@ export function webExchangeLineRefs(order: WebExchangeOrder, paid: Map<string, n
   return { blocked, lines };
 }
 
-/** Lo pagado por línea según suggestedRefund (con IVA si los precios no lo incluyen). */
+/**
+ * Lo pagado por línea según suggestedRefund. Con taxesIncluded, subtotalSet ya lleva el IVA y los
+ * descuentos (comprobado por el chat de Shopify en 25 pedidos); si no, se suma totalTaxSet.
+ */
 export function suggestedPaidByLine(
   suggested: { refundLineItems: Array<{ lineItem: { id: string }; subtotalSet: { shopMoney: { amount: string } }; totalTaxSet?: { shopMoney: { amount: string } } | null }> } | null | undefined,
   taxesIncluded: boolean,

@@ -547,7 +547,7 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
         if (!exchangePartsMatch(sale.exchange_allocation, Number(sale.total))) {
           throw new Error(`El reparto del cambio no suma el total de la venta (${Number(sale.total).toFixed(2)} €)`);
         }
-        const discount = webExchangeOrderDiscount(webOrder, lines.map((i) => Number(i.total)), currency);
+        const discount = webExchangeOrderDiscount(webOrder, lines.map((i) => Number(i.total)));
         if (discount) order.discountCode = discount;
       }
       const exchangeParts = sale.exchange_return_id && !webPaid

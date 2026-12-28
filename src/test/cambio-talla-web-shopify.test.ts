@@ -38,6 +38,13 @@ describe('0073 · qué se puede cambiar de un pedido web', () => {
     expect(r.lines[0]).toMatchObject({ paid_total: 89.9, paid_quantity: 1, variant_gid: 'gid://shopify/ProductVariant/37' });
   });
 
+  it('si Shopify no da lo pagado de una línea, no se cambia (iría a 0 €)', () => {
+    const r = webExchangeLineRefs(pedido(), new Map());
+    expect(r.lines[0].blocked_reason).toBe('No se ha podido leer lo pagado: vuelve a abrirlo');
+    // Lo pagado de verdad a 0 € sí llega como línea: se puede cambiar.
+    expect(webExchangeLineRefs(pedido(), new Map([['gid://shopify/LineItem/1', 0]])).lines[0].blocked_reason).toBeNull();
+  });
+
   it('bloquea el pedido entero: cancelado, venta del TPV, sin IVA o con un reembolso solo de dinero', () => {
     expect(webExchangeLineRefs(pedido({ cancelledAt: '2026-12-21T00:00:00Z' }), new Map()).blocked).toBe('El pedido está cancelado');
     expect(webExchangeLineRefs(pedido({ tags: ['pymova-tpv'] }), new Map()).blocked).toContain('venta de la tienda');
@@ -69,11 +76,11 @@ describe('0073 · pedido de 0 € y nota del pedido web', () => {
     expect(isWebPaidAllocation(null)).toBe(false);
   });
 
-  it('el descuento del pedido de 0 € es la suma de las líneas, con el número del pedido web', () => {
-    expect(webExchangeOrderDiscount('#1T7000ES', [90, '45.5'], 'EUR')).toEqual({
-      itemFixedDiscountCode: { code: 'Cambio del pedido web #1T7000ES', amountSet: { shopMoney: { amount: '135.50', currencyCode: 'EUR' } } },
+  it('el pedido de 0 € lleva un descuento del 100 %, con el número del pedido web (sin céntimos sueltos)', () => {
+    expect(webExchangeOrderDiscount('#1T7000ES', [100.02, '45.5'])).toEqual({
+      itemPercentageDiscountCode: { code: 'Cambio del pedido web #1T7000ES', percentage: 100 },
     });
-    expect(webExchangeOrderDiscount('#1T7000ES', [0], 'EUR')).toBeNull();
+    expect(webExchangeOrderDiscount('#1T7000ES', [0])).toBeNull();
   });
 
   it('la línea de la nota lleva su marca, las tallas y qué hacer si devuelve el par nuevo', () => {

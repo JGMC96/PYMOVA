@@ -604,8 +604,12 @@ DECLARE
   _push uuid;
   _overlap uuid;
 BEGIN
+  -- Bloquea el pedido: dos avisos a la vez (el vaciado de la cola no los reclama) esperan su turno,
+  -- y así el mismo aviso repetido devuelve lo apuntado y dos reembolsos de la misma línea no restan
+  -- dos veces. create_web_size_exchange bloquea la misma fila (revisión de Shopify de la #122).
   SELECT o.id INTO _order_id FROM online_orders o
-  WHERE o.business_id = _business_id AND o.source = 'shopify' AND o.external_id = _order_gid;
+  WHERE o.business_id = _business_id AND o.source = 'shopify' AND o.external_id = _order_gid
+  FOR UPDATE;
   IF _order_id IS NULL OR _lines IS NULL OR jsonb_typeof(_lines) <> 'array' THEN RETURN; END IF;
   IF NOT EXISTS (SELECT 1 FROM sale_returns r WHERE r.online_order_id = _order_id) THEN RETURN; END IF;
 
@@ -645,7 +649,12 @@ BEGIN
     )
     ON CONFLICT ON CONSTRAINT shopify_refund_exchange_overlaps_refund_line_source_key DO NOTHING
     RETURNING id INTO _overlap;
-    CONTINUE WHEN _overlap IS NULL;
+    IF _overlap IS NULL THEN
+      -- Ya apuntado entre medias: lo apuntado, nunca 0 (si no, iría el +1 a Stockagile).
+      SELECT ov.quantity INTO _existing FROM shopify_refund_exchange_overlaps ov WHERE ov.refund_line_source = _src;
+      refund_line_source := _src; excess := COALESCE(_existing, _excess); RETURN NEXT;
+      CONTINUE;
+    END IF;
 
     -- −N en la ubicación del reembolso: Shopify sumó un par que ya estaba contado.
     INSERT INTO shopify_inventory_pushes (
@@ -798,10 +807,17 @@ BEGIN
   SELECT 'reembolso_cambiado'::text, 'notice', ov.id,
          o.order_number || ' · ' || COALESCE(p.name || COALESCE(' · ' || v.name, ''), 'Artículo'),
          'Este par ya se cambió en tienda (' || COALESCE(ov.return_numbers, 'DEV-…') || ') y se ha reembolsado con «Reponer»: '
-           || 'se han quitado ' || ov.quantity || ' de más en Shopify. Si se devolvió el par nuevo, dalo de alta a mano en Stockagile.',
+           || CASE
+                WHEN q.status = 'done' THEN 'se han quitado ' || ov.quantity || ' de más en Shopify.'
+                WHEN q.status IN ('failed', 'skipped') THEN 'no se han podido quitar ' || ov.quantity
+                  || ' de más en Shopify: revísalo en Shopify.'
+                ELSE 'se van a quitar ' || ov.quantity || ' de más en Shopify (pendiente de envío).'
+              END
+           || ' Si se devolvió el par nuevo, dalo de alta a mano en Stockagile.',
          0, ov.created_at
   FROM shopify_refund_exchange_overlaps ov
   JOIN online_orders o ON o.id = ov.order_id
+  LEFT JOIN shopify_inventory_pushes q ON q.id = ov.push_id
   LEFT JOIN products p ON p.id = ov.local_product_id
   LEFT JOIN product_variants v ON v.id = ov.local_variant_id
   WHERE ov.business_id = _business_id AND ov.created_at > now() - interval '30 days'
