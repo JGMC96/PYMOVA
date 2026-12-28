@@ -498,6 +498,13 @@
       "when": 1798393083619,
       "tag": "0070_cambiar_talla",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1798453822862,
+      "tag": "0071_corregir_ticket",
+      "breakpoints": true
     }
   ]
 }
