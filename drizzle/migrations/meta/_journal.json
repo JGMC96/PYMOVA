@@ -505,6 +505,13 @@
       "when": 1798453822862,
       "tag": "0071_corregir_ticket",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1798482896684,
+      "tag": "0072_cambio_talla_precio_pagado",
+      "breakpoints": true
     }
   ]
 }
