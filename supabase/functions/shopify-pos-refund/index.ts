@@ -169,8 +169,12 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
       // En un pago mixto, el reembolso empieza por el cobro de la forma en que se devuelve (0065).
       // En un cambio de talla, plan fijo: cada parte a la pasarela del reparto guardado; si no
       // cabe, no se reparte de otra forma y queda en «failed» con el motivo, para revisarlo.
+      // Corregir ticket (0071): si el pago de la venta se corrigió en PYMOVA, el pedido conserva
+      // los cobros de antes y el reparto fijo puede no caber; entonces se reparte por los cobros
+      // que tiene el pedido y la nota lo dice.
       const preferred = REFUND_GATEWAY[ret.refund_method ?? ''] ?? null;
       let plan: { parentId: string; gateway: string; amount: number }[] = [];
+      let paymentCorrectedAt: string | null = null;
       if (amount > 0 && ret.exchange_allocation?.length) {
         if (!exchangePartsMatch(ret.exchange_allocation, amount)) {
           throw new IntegrityError(`El reparto guardado del cambio no suma el importe de la devolución (${amount.toFixed(2)} €)`);
@@ -178,7 +182,20 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
         try {
           plan = planExchangeRefundTransactions(data.order.transactions, ret.exchange_allocation);
         } catch (planError) {
-          throw new IntegrityError(planError instanceof Error ? planError.message : 'El reparto del cambio no cabe en el pedido');
+          const { data: corrections, error: correctionsError } = await admin
+            .from('sale_corrections')
+            .select('created_at')
+            .eq('sale_id', ret.sale_id)
+            .eq('field', 'payment')
+            .order('created_at', { ascending: false })
+            .limit(1);
+          if (correctionsError) throw correctionsError;
+          const corrected = (corrections ?? [])[0] as { created_at: string } | undefined;
+          if (!corrected) {
+            throw new IntegrityError(planError instanceof Error ? planError.message : 'El reparto del cambio no cabe en el pedido');
+          }
+          paymentCorrectedAt = corrected.created_at;
+          plan = planRefundTransactions(data.order.transactions, amount, preferred);
         }
       } else if (amount > 0) {
         plan = planRefundTransactions(data.order.transactions, amount, preferred);
@@ -195,6 +212,7 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
         transactions: plan,
         exchangeSaleNumber: ret.exchange_sale_id ? exchangeNumbers.get(ret.exchange_sale_id) ?? 'ticket nuevo' : null,
         exchangeDifference: owedToCustomer > 0 && ret.refund_method ? { amount: owedToCustomer, method: ret.refund_method } : null,
+        paymentCorrectedAt,
       });
 
       const result = await shopifyGraphql<{

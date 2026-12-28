@@ -102,6 +102,13 @@ export function stockagileTicketDoc(
   };
 }
 
+/** Línea bajo el título de un ticket corregido (0071): «Corregido el dd/mm/aaaa». */
+export function correctedLabel(correctedAt: string | Date): string {
+  const d = typeof correctedAt === 'string' ? new Date(correctedAt) : correctedAt;
+  const date = new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
+  return `Corregido el ${date}`;
+}
+
 /** Venta leída de la base de datos → ticket. */
 const PAY_ORDER = ['gift_card', 'card', 'cash'];
 

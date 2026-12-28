@@ -396,6 +396,7 @@ const ACTION_TEXT: Record<PosAction, (amount: number) => string> = {
   adjust_stock: () => 'Cada ajuste de stock lleva el PIN de quien lo hace. Tiene que tener el permiso «Ajustar stock».',
   cash_movement: () => 'Cada movimiento de caja lleva el PIN de quien lo hace. Tiene que tener el permiso «Cerrar caja».',
   late_exchange: () => 'El ticket está fuera del plazo de cambio. Lo autoriza un encargado (alguien que pueda cerrar la caja).',
+  correct_sale: () => 'Corregir un ticket lo autoriza un encargado (alguien que pueda cerrar la caja).',
 };
 
 function AuthorizeStep({
