@@ -238,63 +238,53 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar talla en un paso (0070)', () => {
     expect(await contar()).toEqual(antes);
   });
 
-  it('la talla nueva cuesta más: la diferencia se cobra (efectivo con cambio) y entra en el cajón', async () => {
+  it('0072 · la talla nueva cuesta más: sale al precio pagado, sin diferencia ni dinero en el cajón', async () => {
     const venta = await vender([{ variante: talla['38'], nombre: 'Bota · 38', precio: 100 }]);
     const linea = await lineaDe(venta);
-    await expect(cambiar({ venta, lineas: [{ sale_item_id: linea, quantity: 1, new_variant_id: talla['41'] }] }))
-      .rejects.toMatchObject({ ...NO_VALIDO, message: 'Indica cómo se cobra la diferencia: efectivo o tarjeta' });
-    await expect(cambiar({ venta, lineas: [{ sale_item_id: linea, quantity: 1, new_variant_id: talla['41'] }], metodo: 'cash', esperada: 0 }))
-      .rejects.toMatchObject({ ...NO_VALIDO, message: expect.stringContaining('La diferencia ha cambiado') });
+    // La app vieja mandaba la diferencia al precio de hoy: ahora no cuadra y se rechaza.
+    await expect(cambiar({ venta, lineas: [{ sale_item_id: linea, quantity: 1, new_variant_id: talla['41'] }], metodo: 'cash', esperada: 20 }))
+      .rejects.toMatchObject({ ...NO_VALIDO, message: expect.stringContaining('ahora es de 0') });
     const efectivo = await efectivoEsperado();
-    const r = await cambiar({ venta, lineas: [{ sale_item_id: linea, quantity: 1, new_variant_id: talla['41'] }], metodo: 'cash', esperada: 20, entregado: 50 });
-    expect(r.difference).toBe(20);
-    const [nueva] = await sql<{ metodo: string; total: number; entregado: number; cambio: number }[]>`
-      SELECT payment_method AS metodo, total::float AS total, cash_received::float AS entregado, change_given::float AS cambio
-      FROM sales WHERE id = ${r.sale_id}`;
-    expect(nueva).toEqual({ metodo: 'mixed', total: 120, entregado: 50, cambio: 30 });
+    const r = await cambiar({ venta, lineas: [{ sale_item_id: linea, quantity: 1, new_variant_id: talla['41'] }], esperada: 0 });
+    expect(r.difference).toBe(0);
+    const [nueva] = await sql<{ metodo: string; total: number; descuento: number }[]>`
+      SELECT payment_method AS metodo, total::float AS total, discount::float AS descuento FROM sales WHERE id = ${r.sale_id}`;
+    expect(nueva).toEqual({ metodo: 'exchange', total: 100, descuento: 20 });
+    const [l] = await sql<{ precio: number; total: number; descuento: number }[]>`
+      SELECT unit_price::float AS precio, total::float AS total, discount::float AS descuento FROM sale_items WHERE sale_id = ${r.sale_id}`;
+    expect(l).toEqual({ precio: 120, total: 100, descuento: 20 });
     const pagos = await sql<{ method: string; amount: number }[]>`
-      SELECT method, amount::float AS amount FROM sale_payments WHERE sale_id = ${r.sale_id} ORDER BY method DESC`;
-    expect(pagos).toEqual([{ method: 'exchange', amount: 100 }, { method: 'cash', amount: 20 }]);
+      SELECT method, amount::float AS amount FROM sale_payments WHERE sale_id = ${r.sale_id}`;
+    expect(pagos).toEqual([{ method: 'exchange', amount: 100 }]);
     const [dev] = await sql<{ metodo: string; credito: number; reparto: unknown }[]>`
       SELECT refund_method AS metodo, exchange_credit::float AS credito, exchange_allocation AS reparto FROM sale_returns WHERE id = ${r.return_id}`;
     expect(dev).toEqual({ metodo: 'exchange', credito: 100, reparto: [{ method: 'card', amount: 100 }] });
-    expect(await efectivoEsperado()).toBe(efectivo + 20);
+    expect(await efectivoEsperado()).toBe(efectivo);
   });
 
-  it('la talla nueva cuesta menos: una sola devolución con la diferencia, y el reparto guardado cuadra con el pago mixto', async () => {
+  it('0072 · la talla nueva cuesta menos (rebajas): la línea va a lo pagado y no se devuelve nada, tampoco en vale', async () => {
     const venta = await vender([{ variante: talla['41'], nombre: 'Bota · 41', precio: 120 }], {
       metodo: 'mixed', pagos: [{ method: 'card', amount: 70 }, { method: 'cash', amount: 50 }],
     });
     const efectivo = await efectivoEsperado();
-    const devolucionesAntes = (await contar()).devoluciones;
-    const r = await cambiar({ venta, lineas: [{ sale_item_id: await lineaDe(venta), quantity: 1, new_variant_id: talla['38'] }], metodo: 'cash', esperada: -20 });
-    expect(r.difference).toBe(-20);
-    expect((await contar()).devoluciones).toBe(devolucionesAntes + 1);
+    const r = await cambiar({ venta, lineas: [{ sale_item_id: await lineaDe(venta), quantity: 1, new_variant_id: talla['38'] }], metodo: 'store_credit' });
+    expect(r.difference).toBe(0);
     const [dev] = await sql<{ metodo: string; total: number; credito: number; reparto: unknown }[]>`
       SELECT refund_method AS metodo, total::float AS total, exchange_credit::float AS credito, exchange_allocation AS reparto
       FROM sale_returns WHERE id = ${r.return_id}`;
-    // Shopify reembolsa los 120 en el pedido original (primero el efectivo, que es como se devuelve la
-    // diferencia) y el pedido nuevo apunta 100 con las mismas pasarelas menos los 20 devueltos.
-    expect(dev).toEqual({ metodo: 'cash', total: 120, credito: 100, reparto: [{ method: 'cash', amount: 50 }, { method: 'card', amount: 70 }] });
+    expect(dev).toEqual({ metodo: 'exchange', total: 120, credito: 120, reparto: [{ method: 'card', amount: 70 }, { method: 'cash', amount: 50 }] });
+    const [l] = await sql<{ precio: number; total: number; descuento: number }[]>`
+      SELECT unit_price::float AS precio, total::float AS total, discount::float AS descuento FROM sale_items WHERE sale_id = ${r.sale_id}`;
+    expect(l).toEqual({ precio: 120, total: 120, descuento: 0 });
     const [nueva] = await sql<{ metodo: string; reparto: unknown }[]>`
       SELECT payment_method AS metodo, exchange_allocation AS reparto FROM sales WHERE id = ${r.sale_id}`;
-    expect(nueva).toEqual({ metodo: 'exchange', reparto: [{ method: 'cash', amount: 30 }, { method: 'card', amount: 70 }] });
-    // Del cajón solo salen los 20 de la diferencia.
-    expect(await efectivoEsperado()).toBe(efectivo - 20);
+    expect(nueva).toEqual({ metodo: 'exchange', reparto: [{ method: 'card', amount: 70 }, { method: 'cash', amount: 50 }] });
+    const vales = await sql`SELECT id FROM store_vouchers WHERE source_return_id = ${r.return_id}`;
+    expect(vales).toHaveLength(0);
+    expect(await efectivoEsperado()).toBe(efectivo);
   });
 
-  it('la diferencia en vale: el vale es de la diferencia; y nunca a la tarjeta regalo', async () => {
-    const venta = await vender([{ variante: talla['41'], nombre: 'Bota · 41', precio: 120 }]);
-    const linea = await lineaDe(venta);
-    await expect(cambiar({ venta, lineas: [{ sale_item_id: linea, quantity: 1, new_variant_id: talla['39'] }], metodo: 'gift_card' }))
-      .rejects.toMatchObject({ ...NO_VALIDO, message: 'Indica cómo se devuelve la diferencia: efectivo, tarjeta o vale' });
-    const r = await cambiar({ venta, lineas: [{ sale_item_id: linea, quantity: 1, new_variant_id: talla['39'] }], metodo: 'store_credit' });
-    const vales = await sql<{ inicial: number; saldo: number }[]>`
-      SELECT initial_amount::float AS inicial, balance::float AS saldo FROM store_vouchers WHERE source_return_id = ${r.return_id}`;
-    expect(vales).toEqual([{ inicial: 20, saldo: 20 }]);
-  });
-
-  it('varios pares del mismo ticket en un cambio, con el descuento del ticket heredado', async () => {
+  it('varios pares del mismo ticket en un cambio: cada talla nueva sale a lo pagado por su par', async () => {
     const venta = await vender([
       { variante: talla['38'], nombre: 'Bota · 38', precio: 100, neto: 80 },
       { variante: talla['39'], nombre: 'Bota · 39', precio: 100, neto: 80 },
@@ -306,17 +296,16 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar talla en un paso (0070)', () => {
         { sale_item_id: await lineaDe(venta, talla['38']), quantity: 1, new_variant_id: talla['39'] },
         { sale_item_id: await lineaDe(venta, talla['39']), quantity: 1, new_variant_id: talla['41'] },
       ],
-      metodo: 'card',
     });
-    // 39 a 100 con un 20 % = 80; 41 a 120 con un 20 % = 96. Devuelve 160 y se lleva 176.
-    expect(r.difference).toBe(16);
+    // 39 a 100 y 41 a 120, las dos a los 80 pagados.
+    expect(r.difference).toBe(0);
     expect(await stock(talla['41'])).toBe(s41 - 1);
     const lineas = await sql<{ total: number; descuento: number }[]>`
-      SELECT total::float AS total, discount::float AS descuento FROM sale_items WHERE sale_id = ${r.sale_id} ORDER BY total`;
-    expect(lineas).toEqual([{ total: 80, descuento: 20 }, { total: 96, descuento: 24 }]);
+      SELECT total::float AS total, discount::float AS descuento FROM sale_items WHERE sale_id = ${r.sale_id} ORDER BY discount`;
+    expect(lineas).toEqual([{ total: 80, descuento: 20 }, { total: 80, descuento: 40 }]);
   });
 
-  it('dejar el precio pagado: la talla más cara sale al precio del par devuelto, sin diferencia', async () => {
+  it('0072 · «keep_price» ya no pide nada: se ignora y el precio es el pagado', async () => {
     const venta = await vender([{ variante: talla['38'], nombre: 'Bota · 38', precio: 100 }]);
     const r = await cambiar({ venta, lineas: [{ sale_item_id: await lineaDe(venta), quantity: 1, new_variant_id: talla['41'], keep_price: true }] });
     expect(r.difference).toBe(0);
@@ -325,7 +314,7 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar talla en un paso (0070)', () => {
     expect(l).toEqual({ total: 100, descuento: 20 });
   });
 
-  it('ticket pagado con tarjeta regalo: la diferencia a favor va en efectivo y la tarjeta no recibe saldo', async () => {
+  it('ticket pagado con tarjeta regalo: sin diferencia y la tarjeta no recibe saldo', async () => {
     const [c] = await sql<{ id: string }[]>`
       INSERT INTO gift_card_charges (business_id, kind, status, idempotency_key, shopify_gift_card_id, last_characters, amount, currency, balance_after)
       VALUES (${negocio}, 'debit', 'done', gen_random_uuid(), 'gid://shopify/GiftCard/1', 'ab12', 120, 'EUR', 0) RETURNING id`;
@@ -333,11 +322,12 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar talla en un paso (0070)', () => {
       metodo: 'mixed', pagos: [{ method: 'gift_card', amount: 120, charge_id: c.id } as never],
     });
     const cobros = (await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM gift_card_charges WHERE business_id = ${negocio}`)[0].n;
-    const r = await cambiar({ venta, lineas: [{ sale_item_id: await lineaDe(venta), quantity: 1, new_variant_id: talla['39'] }], metodo: 'cash' });
+    const r = await cambiar({ venta, lineas: [{ sale_item_id: await lineaDe(venta), quantity: 1, new_variant_id: talla['39'] }] });
+    expect(r.difference).toBe(0);
     const [dev] = await sql<{ metodo: string; reparto: unknown }[]>`
       SELECT refund_method AS metodo, exchange_allocation AS reparto FROM sale_returns WHERE id = ${r.return_id}`;
     // En Shopify el reembolso va contra el cobro manual «Tarjeta regalo»; nunca a pos-gift-card.
-    expect(dev).toEqual({ metodo: 'cash', reparto: [{ method: 'gift_card', amount: 120 }] });
+    expect(dev).toEqual({ metodo: 'exchange', reparto: [{ method: 'gift_card', amount: 120 }] });
     expect((await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM gift_card_charges WHERE business_id = ${negocio}`)[0].n).toBe(cobros);
     const pagos = await sql<{ method: string }[]>`SELECT method FROM sale_payments WHERE sale_id = ${r.sale_id}`;
     expect(pagos.map((p) => p.method)).toEqual(['exchange']);
@@ -445,24 +435,23 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar talla en un paso (0070)', () => {
       expect(r.return_id).toBeTruthy();
     });
 
-    it('dejar el precio pagado por encima del máximo de quien atiende pide el PIN de descuento', async () => {
+    it('0072 · una talla más cara ya no pide el PIN de descuento: basta el de devoluciones', async () => {
       const venta = await vender([{ variante: talla['38'], nombre: 'Bota · 38', precio: 100 }]);
       const lineas = [{ sale_item_id: await lineaDe(venta), quantity: 1, new_variant_id: talla['41'], keep_price: true }];
       const devolucion = (await autorizar(empOwner, '9999', 'return')).authorization_id;
-      await expect(cambiar({ venta, lineas, usuario: tpv, vendedor: sesionAna, autorizacion: devolucion }))
-        .rejects.toMatchObject({ ...PERMISO_DENEGADO, message: expect.stringContaining('dejar el precio pagado') });
-      const [d] = await asUser(sql, tpv, (tx) => tx<{ authorization_id: string }[]>`
-        SELECT * FROM public.authorize_action(${negocio}, ${empOwner}, '9999', 'discount', 16.67)`);
-      const otra = (await autorizar(empOwner, '9999', 'return')).authorization_id;
-      const r = await cambiar({ venta, lineas, usuario: tpv, vendedor: sesionAna, autorizacion: otra, autorizacionPrecio: d.authorization_id });
-      const [nueva] = await sql<{ autoriza: string }[]>`SELECT authorized_by_employee_id AS autoriza FROM sales WHERE id = ${r.sale_id}`;
-      expect(nueva.autoriza).toBe(empOwner);
+      const r = await cambiar({ venta, lineas, usuario: tpv, vendedor: sesionAna, autorizacion: devolucion });
+      expect(r.difference).toBe(0);
     });
   });
 
   it('la migración se puede aplicar dos veces', async () => {
-    const file = readFileSync(resolve(__dirname, '../../../drizzle/migrations/0070_cambiar_talla.sql'), 'utf8');
-    await sql.unsafe(file);
-    await sql.unsafe(file);
+    for (const name of ['0070_cambiar_talla.sql', '0072_cambio_talla_precio_pagado.sql']) {
+      const file = readFileSync(resolve(__dirname, '../../../drizzle/migrations', name), 'utf8');
+      await sql.unsafe(file);
+      await sql.unsafe(file);
+    }
+    // Se aplican en orden: la última define create_size_exchange al precio pagado.
+    const [def] = await sql<{ d: string }[]>`SELECT pg_get_functiondef('public.create_size_exchange'::regproc) AS d`;
+    expect(def.d).toContain('0072');
   });
 });
