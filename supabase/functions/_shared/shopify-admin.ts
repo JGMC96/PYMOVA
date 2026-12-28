@@ -45,6 +45,7 @@ const ORDER_FIELDS = `
         title
         variantTitle
         quantity
+        refundableQuantity
         sku
         variant { id sku barcode }
         originalUnitPriceSet { shopMoney { amount } }
@@ -108,6 +109,8 @@ export interface ShopifyAdminOrder {
         title: string;
         variantTitle?: string | null;
         quantity: number;
+        /** Lo que Shopify aún deja reembolsar de la línea (0073: pares cambiados en tienda). */
+        refundableQuantity?: number | null;
         sku: string | null;
         variant: { id: string; sku: string | null; barcode: string | null } | null;
         originalUnitPriceSet: { shopMoney: { amount: string } } | null;

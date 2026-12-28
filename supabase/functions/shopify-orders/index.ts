@@ -466,6 +466,9 @@ Deno.serve(async (req) => {
           .eq('id', returnId);
         return json({ ok: true, skipped: 'El pedido no proviene de Shopify' });
       }
+      // 0073: los pedidos de Shopify se devuelven en Shopify (reembolso con «Reponer»); un cambio de
+      // talla en tienda, con «Cambiar talla» del Historial. Desde aquí no se reembolsa nada.
+      return json({ error: 'Los pedidos de Shopify se devuelven en Shopify' }, 409);
 
       const markError = async (message: string) => {
         await admin

@@ -18,6 +18,8 @@ describe('restockedRefundLines', () => {
         variantGid: 'gid://shopify/ProductVariant/52314490208599',
         locationGid: 'gid://shopify/Location/68634837246',
         quantity: 1,
+        // 0073: sin line_item_id en el aviso, sin línea del pedido.
+        lineItemGid: null,
       },
     ]);
   });
