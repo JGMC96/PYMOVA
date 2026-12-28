@@ -182,7 +182,7 @@ Deno.serve(async (req) => {
     if (action === 'save') {
       const lines = Array.isArray(body.lines) ? body.lines : [];
       if (lines.length === 0 || lines.length > 50) return json({ error: 'Elige qué pares se cambian' }, 400);
-      const clean = lines.map((l: Record<string, unknown>) => ({
+      const clean: { line_gid: string; quantity: number; new_variant_id: string }[] = lines.map((l: Record<string, unknown>) => ({
         line_gid: String(l.line_gid ?? ''),
         quantity: Number(l.quantity),
         new_variant_id: String(l.new_variant_id ?? ''),

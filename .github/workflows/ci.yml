@@ -55,6 +55,30 @@ jobs:
         continue-on-error: true
         run: npm audit --omit=dev --audit-level=high
 
+  # Las edge functions con la misma orden que usa Lovable para desplegar. Si una no pasa,
+  # Lovable no la despliega (pasó con la #122: un `return` dejaba código inalcanzable sin tipos).
+  # Versión fijada como la de Lovable: Deno 2.9 con TypeScript 6.0.3.
+  edge-functions:
+    name: Edge functions (deno check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.x
+
+      - name: deno check de cada función
+        run: |
+          fallos=0
+          for f in supabase/functions/*/index.ts; do
+            echo "::group::$f"
+            if ! deno check --no-lock --node-modules-dir=none "$f"; then fallos=$((fallos + 1)); fi
+            echo "::endgroup::"
+          done
+          if [ "$fallos" -gt 0 ]; then echo "::error::$fallos funciones no pasan deno check"; exit 1; fi
+
   rls:
     name: RLS y RPC (Postgres)
     runs-on: ubuntu-latest
