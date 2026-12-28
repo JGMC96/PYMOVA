@@ -1,6 +1,7 @@
 // Cambio de talla en un paso (0070): los mismos importes que calcula create_size_exchange, para
 // enseñarlos en el TPV antes de confirmar. El servidor vuelve a calcularlos y rechaza el cambio
 // si la diferencia no coincide con la que vio el dependiente.
+// Desde la 0072 la talla nueva sale al precio pagado por el par devuelto: la diferencia es siempre 0.
 import { round2 } from './tax';
 
 export interface ExchangeSaleLine {
@@ -18,19 +19,12 @@ export function exchangeCredit(line: ExchangeSaleLine, qty: number): number {
   return round2(round2((already + qty) * unit) - round2(already * unit));
 }
 
-/** Descuento (en tanto por uno) que tenía la línea vendida; la talla nueva lo hereda. */
-export function inheritedDiscount(line: ExchangeSaleLine): number {
-  const gross = Number(line.quantity) * Number(line.unit_price);
-  if (gross <= 0) return 0;
-  return Math.min(Math.max((gross - Number(line.total)) / gross, 0), 1);
-}
-
 export interface ExchangePart {
   line: ExchangeSaleLine;
   qty: number;
   /** Precio de hoy de la talla nueva. */
   newPrice: number;
-  /** Dejar la talla nueva al precio pagado, si sale más cara (con permiso de descuento). */
+  /** Ya no se usa (0072: la talla nueva sale siempre al precio pagado). */
   keepPrice?: boolean;
 }
 
@@ -44,9 +38,9 @@ export interface ExchangeTotals {
   /** Precio de la talla nueva sin descuentos y descuento aplicado (heredado o por dejar el precio). */
   newGross: number;
   newDiscount: number;
-  /** ¿Alguna línea queda al precio pagado? */
+  /** Siempre false desde la 0072 (ya no hay que elegir «dejar el precio pagado»). */
   kept: boolean;
-  /** ¿Alguna talla nueva sale más cara que lo pagado (se puede dejar al precio pagado)? */
+  /** Siempre false desde la 0072. */
   dearer: boolean;
 }
 
@@ -54,20 +48,16 @@ export function exchangeTotals(parts: ExchangePart[]): ExchangeTotals {
   let oldTotal = 0;
   let newTotal = 0;
   let newGross = 0;
-  let kept = false;
-  let dearer = false;
+  const kept = false;
+  const dearer = false;
   for (const p of parts) {
     if (p.qty <= 0) continue;
     const credit = exchangeCredit(p.line, p.qty);
-    const gross = round2(p.qty * p.newPrice);
-    let net = round2(gross * (1 - inheritedDiscount(p.line)));
-    if (net > credit) {
-      dearer = true;
-      if (p.keepPrice) {
-        net = credit;
-        kept = true;
-      }
-    }
+    // 0072: al precio pagado. La línea va al precio de hoy (o a lo pagado por unidad, si hoy cuesta
+    // menos) y la diferencia con lo pagado es descuento.
+    const unit = Math.max(Number(p.newPrice) || 0, Math.ceil(round2((credit / p.qty) * 100)) / 100);
+    const gross = round2(p.qty * unit);
+    const net = credit;
     oldTotal += credit;
     newTotal += net;
     newGross += gross;

@@ -48,8 +48,8 @@ interface ExchangeDialogProps {
 }
 
 /**
- * Cambiar talla en un paso (0070): por otra talla del mismo modelo, con la diferencia cobrada o
- * devuelta en el mismo momento. Siempre con la caja abierta, aunque no haya diferencia.
+ * Cambiar talla en un paso (0070): por otra talla del mismo modelo. Desde la 0072, al precio pagado
+ * por el par devuelto, sin diferencia. Siempre con la caja abierta.
  */
 export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompleted, onExchanged }: ExchangeDialogProps) {
   const { activeBusiness } = useBusiness();
@@ -252,8 +252,8 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
               Cambiar talla {saleNumber ? `· ${saleNumber}` : ''}
             </DialogTitle>
             <DialogDescription>
-              Elige los pares que se cambian y la talla nueva (del mismo modelo). El stock de las dos tallas se
-              actualiza en PYMOVA, Shopify y Stockagile.
+              Elige los pares que se cambian y la talla nueva (del mismo modelo). Sale al precio que se pagó, sin
+              diferencia. El stock de las dos tallas se actualiza en PYMOVA, Shopify y Stockagile.
             </DialogDescription>
           </DialogHeader>
 
@@ -362,7 +362,7 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
 
               <div className="rounded-lg bg-muted px-4 py-3 space-y-1 text-sm">
                 <div className="flex justify-between"><span className="text-muted-foreground">Valor devuelto</span><span>{eur(totals.oldTotal)}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Talla nueva</span><span>{eur(totals.newTotal)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Talla nueva (al precio pagado)</span><span>{eur(totals.newTotal)}</span></div>
                 <div className="flex justify-between text-base font-semibold pt-1">
                   <span>{direction === 'charge' ? 'A pagar' : direction === 'refund' ? 'A devolver' : 'Diferencia'}</span>
                   <span>{direction ? eur(Math.abs(totals.difference)) : 'Sin diferencia'}</span>

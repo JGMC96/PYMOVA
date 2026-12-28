@@ -15,19 +15,19 @@ describe('importes del cambio', () => {
     expect(exchangeTotals([{ line: linea(), qty: 1, newPrice: 100 }])).toMatchObject({ oldTotal: 100, newTotal: 100, difference: 0 });
   });
 
-  it('la talla nueva hereda el descuento del ticket y se cobra la diferencia al precio de hoy', () => {
+  it('0072: la talla más cara sale al precio pagado; el resto es descuento', () => {
     const t = exchangeTotals([{ line: linea({ total: 80 }), qty: 1, newPrice: 120 }]);
-    expect(t).toMatchObject({ oldTotal: 80, newTotal: 96, difference: 16, dearer: true, kept: false, newDiscount: 24 });
+    expect(t).toMatchObject({ oldTotal: 80, newTotal: 80, difference: 0, dearer: false, kept: false, newGross: 120, newDiscount: 40 });
   });
 
-  it('dejar el precio pagado: la talla más cara sale a lo devuelto', () => {
-    const t = exchangeTotals([{ line: linea(), qty: 1, newPrice: 120, keepPrice: true }]);
-    expect(t).toMatchObject({ newTotal: 100, difference: 0, kept: true, newDiscount: 20 });
+  it('0072: si hoy cuesta menos (rebajas), la línea va a lo pagado y no se devuelve nada', () => {
+    const t = exchangeTotals([{ line: linea({ unit_price: 120, total: 120 }), qty: 1, newPrice: 100 }]);
+    expect(t).toMatchObject({ oldTotal: 120, newTotal: 120, difference: 0, newGross: 120, newDiscount: 0 });
   });
 
-  it('más barata: diferencia negativa, aunque se marque dejar el precio', () => {
-    expect(exchangeTotals([{ line: linea({ unit_price: 120, total: 120 }), qty: 1, newPrice: 100, keepPrice: true }]))
-      .toMatchObject({ difference: -20, kept: false, dearer: false });
+  it('0072: varias unidades con céntimos: el precio por unidad redondea hacia arriba y el descuento cubre el céntimo', () => {
+    const t = exchangeTotals([{ line: linea({ quantity: 2, unit_price: 140, total: 263.51 }), qty: 2, newPrice: 100 }]);
+    expect(t).toMatchObject({ oldTotal: 263.51, newTotal: 263.51, difference: 0, newGross: 263.52, newDiscount: 0.01 });
   });
 
   it('el valor devuelto reparte los céntimos como una devolución', () => {
