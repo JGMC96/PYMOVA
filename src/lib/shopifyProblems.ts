@@ -1,8 +1,14 @@
 // Envíos a Shopify que no han salido (get_shopify_problems): textos y recuentos para la UI.
 
-/** correccion (0071): la nota «Pago corregido» de un ticket corregido, en su pedido de Shopify. */
-export type ShopifyProblemKind = 'venta' | 'devolucion' | 'stock' | 'aviso' | 'stockagile' | 'correccion';
-export type ShopifyProblemState = 'failed' | 'retrying' | 'waiting';
+/**
+ * correccion (0071): la nota «Pago corregido» de un ticket corregido, en su pedido de Shopify.
+ * cambio_web (0073): la nota «Cambio en tienda» en el pedido web de un cambio de talla.
+ * reembolso_cambiado (0073, estado «notice»): un par ya cambiado en tienda que se reembolsó en la
+ * web con «Reponer»; ya se ha corregido el stock de Shopify, es solo un aviso.
+ */
+export type ShopifyProblemKind =
+  | 'venta' | 'devolucion' | 'stock' | 'aviso' | 'stockagile' | 'correccion' | 'cambio_web' | 'reembolso_cambiado';
+export type ShopifyProblemState = 'failed' | 'retrying' | 'waiting' | 'notice';
 
 export interface ShopifyProblem {
   kind: ShopifyProblemKind;
@@ -21,12 +27,15 @@ export const KIND_LABEL: Record<ShopifyProblemKind, string> = {
   aviso: 'Aviso de Shopify',
   stockagile: 'Stock en Stockagile',
   correccion: 'Pago corregido',
+  cambio_web: 'Cambio de pedido web',
+  reembolso_cambiado: 'Reembolso de un par cambiado',
 };
 
 export const STATE_LABEL: Record<ShopifyProblemState, string> = {
   failed: 'No se ha enviado',
   retrying: 'Reintentando',
   waiting: 'Esperando a su venta',
+  notice: 'Aviso',
 };
 
 /** Solo los fallos definitivos piden atención; lo que se está reintentando se avisa aparte. */
@@ -45,6 +54,7 @@ export function problemsSummary(problems: ShopifyProblem[]): string | null {
     [count('stock'), 'cambio de stock', 'cambios de stock'],
     [count('aviso'), 'aviso de Shopify', 'avisos de Shopify'],
     [count('correccion'), 'pago corregido', 'pagos corregidos'],
+    [count('cambio_web'), 'cambio de pedido web', 'cambios de pedidos web'],
   ]
     .filter(([n]) => (n as number) > 0)
     .map(([n, one, many]) => `${n} ${(n as number) === 1 ? one : many}`);

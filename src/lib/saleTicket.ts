@@ -167,6 +167,8 @@ export interface StoredExchangeReturn {
   refund_method: string | null;
   /** Venta original (la que se cambia). */
   sales: { sale_number: string } | null;
+  /** 0073: o el pedido web del que viene el par. */
+  online_orders?: { order_number: string } | null;
   sale_return_items: { product_name: string; quantity: number | string; unit_price: number | string; total: number | string | null }[];
   /** Vale creado con la diferencia, si se devolvió en vale. */
   store_vouchers?: { code: string; initial_amount: number | string; expires_at: string | null }[] | null;
@@ -190,7 +192,7 @@ export function exchangeTicketDoc(row: StoredSaleRow, ret: StoredExchangeReturn,
     notes: null,
     voucherPaid: null,
     payments: null,
-    originalNumber: ret.sales?.sale_number ?? null,
+    originalNumber: ret.sales?.sale_number ?? (ret.online_orders ? `pedido web ${ret.online_orders.order_number}` : null),
     voucherIssued: voucher
       ? { code: voucher.code, amount: Number(voucher.initial_amount), expiresAt: voucher.expires_at ? new Date(voucher.expires_at) : null }
       : null,
@@ -199,6 +201,7 @@ export function exchangeTicketDoc(row: StoredSaleRow, ret: StoredExchangeReturn,
       returnedTotal,
       difference,
       differenceMethod: difference > 0 ? charged?.method ?? null : difference < 0 ? ret.refund_method : null,
+      webOrder: ret.online_orders?.order_number ?? null,
       returned: ret.sale_return_items.map((i) => {
         const quantity = Number(i.quantity);
         const unitPrice = Number(i.unit_price);

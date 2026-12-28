@@ -75,6 +75,8 @@ export interface TicketExchange {
   difference: number;
   /** Forma en que se cobra o se devuelve la diferencia. */
   differenceMethod?: string | null;
+  /** 0073: el par devuelto venía de este pedido web (#1T…): lo pagado está en la web. */
+  webOrder?: string | null;
 }
 
 export interface TicketDoc {
@@ -249,6 +251,7 @@ function renderExchangeBody(biz: TicketBusiness, doc: TicketDoc): string {
   ${doc.cashReceived != null ? `<div class="row"><span>Entregado</span><span>${eur(doc.cashReceived)}</span></div>` : ''}
   ${doc.change != null && doc.change > 0 ? `<div class="row"><span>Cambio</span><span>${eur(doc.change)}</span></div>` : ''}
   <div class="muted small">IVA incluido</div>
+  ${ex.webOrder ? `<div class="small sp">Pagado en el pedido web ${esc(ex.webOrder)}: se puede volver a cambiar de talla; el dinero solo se devuelve en la web.</div>` : ''}
   ${doc.voucherIssued ? voucherBlock(doc.voucherIssued) : ''}
   <hr/>
   ${ticketBarcode(doc.number)}

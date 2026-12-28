@@ -67,7 +67,7 @@ export function SaleReprintDialog({ saleId, onClose }: { saleId: string | null; 
       if (row.exchange_return_id) {
         const { data: ret } = await supabase
           .from('sale_returns')
-          .select('return_number, total, refund_method, sales(sale_number), sale_return_items(product_name, quantity, unit_price, total), store_vouchers(code, initial_amount, expires_at)')
+          .select('return_number, total, refund_method, sales(sale_number), online_orders(order_number), sale_return_items(product_name, quantity, unit_price, total), store_vouchers(code, initial_amount, expires_at)')
           .eq('id', row.exchange_return_id)
           .maybeSingle();
         if (!cancelled && ret) {

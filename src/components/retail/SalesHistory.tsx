@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import {
-  ArrowLeftRight, Receipt, CreditCard, Banknote, FileText, Gift, Mail, PencilLine, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, X,
+  ArrowLeftRight, Receipt, CreditCard, Banknote, FileText, Gift, Globe, Mail, PencilLine, Printer, RefreshCw, RotateCcw, ScanLine, SplitSquareHorizontal, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
@@ -23,6 +23,9 @@ import { useRetailSales, type SaleWithClient } from '@/hooks/useRetailSales';
 import { useSaleReturns, type SaleReturn } from '@/hooks/useSaleReturns';
 import { ReturnDialog } from './ReturnDialog';
 import { ExchangeDialog } from './ExchangeDialog';
+import { WebExchangeDialog } from './WebExchangeDialog';
+import { findWebOrder, type FoundWebOrder } from '@/hooks/useWebSizeExchange';
+import { webOrderNumberCandidates } from '@/lib/cambioTallaWeb';
 import { RefundTicketDialog } from './RefundTicketDialog';
 import { SendReceiptDialog } from './SendReceiptDialog';
 import { SaleReprintDialog } from './SaleReprintDialog';
@@ -56,6 +59,9 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
   const [query, setQueryState] = useState('');
   const [found, setFound] = useState<SaleWithClient | null>(null);
   const [foundElsewhere, setFoundElsewhere] = useState(false);
+  /** 0073: pedido web de Shopify encontrado por su número, para cambiar talla en la tienda. */
+  const [foundWeb, setFoundWeb] = useState<FoundWebOrder | null>(null);
+  const [webExchange, setWebExchange] = useState<FoundWebOrder | null>(null);
   const [searching, setSearching] = useState(false);
   const setQuery = (q: string) => {
     setQueryState(q);
@@ -95,15 +101,18 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
     [filteredSales, onlyCorrected, corrected, found],
   );
 
-  // Primero en PYMOVA (VTA-…, DEV-…); si no está o es un número de Stockagile (VT…), allí.
+  // Primero en PYMOVA (VTA-…, DEV-…); después, un pedido de la web (#1T…); y si es un número de
+  // Stockagile (VT…), allí.
   const searchTicket = async () => {
     const code = pymovaTicketCode(query);
     const other = searchElsewhere ? stockagileTicketCode(query) : null;
-    if (!code && !other) {
-      toast.error('No es un número de ticket válido');
+    const web = webOrderNumberCandidates(query).length > 0;
+    if (!code && !other && !web) {
+      toast.error('No es un número de ticket ni de pedido válido');
       return;
     }
     setFoundElsewhere(false);
+    setFoundWeb(null);
     if (code) {
       const local = sales.find((s) => s.sale_number === code);
       if (local) {
@@ -120,6 +129,15 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
         return;
       }
     }
+    if (web && activeBusinessId) {
+      setSearching(true);
+      const order = await findWebOrder(activeBusinessId, query);
+      setSearching(false);
+      if (order) {
+        setFoundWeb(order);
+        return;
+      }
+    }
     if (other && searchElsewhere) {
       setSearching(true);
       const ok = await searchElsewhere(query);
@@ -129,13 +147,14 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
         return;
       }
     }
-    toast.error(`No se encuentra el ticket ${code ?? other}`);
+    toast.error(code || other ? `No se encuentra el ticket ${code ?? other}` : 'No se encuentra ningún ticket ni pedido web con ese número');
   };
 
   const clearSearch = () => {
     setQuery('');
     setFound(null);
     setFoundElsewhere(false);
+    setFoundWeb(null);
   };
   const { fetchReturns } = useSaleReturns();
   const [returns, setReturns] = useState<SaleReturn[]>([]);
@@ -243,6 +262,7 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
               setQuery(e.target.value);
               setFound(null);
               setFoundElsewhere(false);
+              setFoundWeb(null);
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -254,8 +274,8 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
             }}
             placeholder={
               searchElsewhere
-                ? 'Escanea el ticket o escribe su número (VTA-000123 o, de Stockagile, VT2510383)'
-                : 'Escanea el código del ticket o escribe su número (VTA-000123)'
+                ? 'Escanea el ticket o escribe su número (VTA-000123, pedido web #1T6560ES o, de Stockagile, VT2510383)'
+                : 'Escanea el ticket o escribe su número (VTA-000123 o pedido web #1T6560ES)'
             }
             className="pl-9 pr-9"
             aria-label="Buscar ticket"
@@ -298,6 +318,27 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
           </Select>
         )}
         </div>
+        {foundWeb && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+            <div className="min-w-0">
+              <p className="flex items-center gap-2 font-medium">
+                <Globe className="w-4 h-4 text-muted-foreground" />
+                Pedido web {foundWeb.order_number}
+              </p>
+              <p className="text-sm text-muted-foreground">
+                {foundWeb.customer_name || 'Cliente sin nombre'} · {format(new Date(foundWeb.created_at), 'dd/MM/yyyy', { locale: es })}
+                {foundWeb.status === 'cancelled' ? ' · cancelado' : ''}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Una devolución con dinero se hace en Shopify; aquí, solo el cambio de talla.
+              </p>
+            </div>
+            <Button onClick={() => setWebExchange(foundWeb)} disabled={foundWeb.status === 'cancelled'}>
+              <ArrowLeftRight className="w-4 h-4 mr-2" />
+              Cambiar talla
+            </Button>
+          </div>
+        )}
         {isLoading ? (
           <div className="flex items-center justify-center py-8">
             <div className="animate-spin w-6 h-6 border-4 border-primary border-t-transparent rounded-full" />
@@ -306,7 +347,9 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
           <div className="text-center py-8 text-muted-foreground">
             <Receipt className="w-12 h-12 mx-auto mb-4 opacity-50" />
             <p>
-              {foundElsewhere
+              {foundWeb
+                ? 'Es un pedido de la web: está arriba.'
+                : foundElsewhere
                 ? 'No es un ticket de PYMOVA: está en «Ventas de la tienda en Stockagile», más abajo.'
                 : onlyCorrected
                   ? 'Ningún ticket de la lista está corregido.'
@@ -527,6 +570,17 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
           refreshSales();
         }}
         onExchanged={(newSaleId) => setReprintId(newSaleId)}
+      />
+      <WebExchangeDialog
+        open={!!webExchange}
+        onOpenChange={(open) => !open && setWebExchange(null)}
+        orderId={webExchange?.id ?? null}
+        orderNumber={webExchange?.order_number}
+        onExchanged={(newSaleId) => {
+          loadReturns();
+          refreshSales();
+          setReprintId(newSaleId);
+        }}
       />
       <SendReceiptDialog sale={emailFor} onClose={() => setEmailFor(null)} onClientChanged={() => refreshSales()} />
       <SaleReprintDialog saleId={reprintId} onClose={closeReprint} />
