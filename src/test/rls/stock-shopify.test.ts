@@ -183,7 +183,9 @@ describe.skipIf(!RLS_DB_URL)('RLS · stock desde Shopify y movimientos', () => {
     expect(cola).toEqual({ delta: -1, reason: 'online_order' });
   });
 
-  it('devolver con reposición un pedido de Shopify manda el +1 a Shopify una sola vez', async () => {
+  // 0073: los pedidos de Shopify se devuelven en Shopify (el +1 lo pone Shopify al reembolsar con
+  // «Reponer») y el cambio de talla en tienda va por create_web_size_exchange. Desde aquí, nada.
+  it('un pedido de Shopify ya no se devuelve desde PYMOVA: ni stock ni envío a Shopify', async () => {
     const [o] = await sql<{ id: string }[]>`
       INSERT INTO online_orders (business_id, order_number, source, customer_name, status, stock_applied)
       VALUES (${negocio}, 'WEB-devolucion', 'shopify', 'Cliente', 'delivered', true) RETURNING id`;
@@ -192,17 +194,12 @@ describe.skipIf(!RLS_DB_URL)('RLS · stock desde Shopify y movimientos', () => {
       VALUES (${o.id}, ${padre}, ${v2}, 'Zueco · T39', 1, 50, 50)`;
     const antes = await stock('product_variants', v2);
 
-    const devolver = () => asUser(sql, staff, (tx) => tx`
-      SELECT * FROM public.create_online_order_return(${o.id}, 'return', 'Talla', 'card', 50, true)`);
-    await devolver();
-    expect(await stock('product_variants', v2)).toBe(antes + 1);
-    expect((await movimientos(v2)).at(-1)).toMatchObject({ delta: 1, source: 'return' });
-    const pushes = () => sql`
-      SELECT delta, reason FROM shopify_inventory_pushes WHERE source_table = 'online_order_items' AND reason = 'return'`;
-    expect(await pushes()).toEqual([{ delta: 1, reason: 'return' }]);
-
-    await devolver();
-    expect(await stock('product_variants', v2)).toBe(antes + 1);
-    expect((await pushes()).length).toBe(1);
+    await expect(asUser(sql, staff, (tx) => tx`
+      SELECT * FROM public.create_online_order_return(${o.id}, 'return', 'Talla', 'card', 50, true)`))
+      .rejects.toMatchObject({ message: expect.stringContaining('se devuelven en Shopify') });
+    expect(await stock('product_variants', v2)).toBe(antes);
+    const pushes = await sql`
+      SELECT 1 FROM shopify_inventory_pushes WHERE source_table = 'online_order_items' AND reason = 'return'`;
+    expect(pushes.length).toBe(0);
   });
 });
