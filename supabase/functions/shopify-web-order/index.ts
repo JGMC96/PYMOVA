@@ -16,8 +16,6 @@ import { suggestedPaidByLine, webExchangeLineRefs, type WebExchangeOrder } from 
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
-/** Días desde el pedido en los que se cambia sin el PIN de encargada. */
-const FREE_DAYS = 30;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -126,14 +124,13 @@ async function refresh(admin: SupabaseClient, businessId: string, orderId: strin
   for (const e of (exchanged ?? []) as { online_line_id: string; quantity: number }[]) {
     doneBy.set(e.online_line_id, (doneBy.get(e.online_line_id) ?? 0) + Number(e.quantity));
   }
-  const days = (Date.now() - new Date(data.order.createdAt).getTime()) / 86_400_000;
+  // El plazo sin PIN de encargada (pos_exchange_days) lo aplica la RPC; el TPV lo avisa antes.
   return {
     order: {
       id: order.id,
       order_number: order.order_number,
       customer_name: order.customer_name,
       created_at: data.order.createdAt,
-      late: days > FREE_DAYS,
       blocked,
     },
     lines: lines.map((l) => {
