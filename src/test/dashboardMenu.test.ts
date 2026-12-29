@@ -31,6 +31,12 @@ describe('menú por áreas', () => {
     expect(menu.map(([title]) => title)).not.toContain('Facturación');
   });
 
+  it('quien está invitado solo a Marketing no ve ninguna otra entrada, tampoco Inicio', () => {
+    const access = { isAdmin: false, canSeeSales: false, canAdjustStock: false, marketingOnly: true };
+    expect(etiquetas({ ...access, enabledModules: TODOS })).toEqual([['Marketing', ['Marketing']]]);
+    expect(etiquetas({ ...access, enabledModules: ['retail'] })).toEqual([['Marketing', ['Marketing 🔒']]]);
+  });
+
   it('Informes solo lo ve quien puede ver las ventas, sea cual sea su rol', () => {
     const titulos = (access: MenuAccess) => etiquetas(access).map(([title]) => title);
     expect(titulos({ enabledModules: TODOS, isAdmin: true, canSeeSales: true, canAdjustStock: true })).toContain('Informes');

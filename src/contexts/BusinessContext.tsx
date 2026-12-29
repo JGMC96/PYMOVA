@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { User } from '@supabase/supabase-js';
 import type { 
+  AccessScope,
   Business, 
   AppRole, 
   ModuleKey,
@@ -64,10 +65,12 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
 
   // Fetch user's businesses with memberships
   const fetchUserBusinesses = useCallback(async (userId: string): Promise<BusinessWithMembership[]> => {
-    const { data: memberships, error } = await supabase
+    // `as '*'`: access_scope llega con la 0074 y aún no está en types.ts (se regenera al aplicarla).
+    const { data, error } = await supabase
       .from('business_members')
       .select(`
         role,
+        access_scope,
         business_id,
         businesses (
           id,
@@ -84,7 +87,7 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
           created_at,
           updated_at
         )
-      `)
+      ` as '*')
       .eq('user_id', userId)
       .eq('is_active', true);
 
@@ -93,13 +96,18 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
       return [];
     }
 
-    if (!memberships) return [];
+    const memberships = (data ?? []) as unknown as {
+      role: AppRole;
+      access_scope: AccessScope | null;
+      businesses: Business | null;
+    }[];
 
     return memberships
       .filter((m): m is typeof m & { businesses: Business } => m.businesses !== null)
       .map((m) => ({
         ...m.businesses,
-        role: m.role as AppRole,
+        role: m.role,
+        access_scope: m.access_scope ?? 'full',
       }));
   }, []);
 
@@ -144,7 +152,13 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
 
   // Set active business (persists to DB and localStorage)
   const handleSetActiveBusiness = useCallback(async (businessId: string) => {
-    const business = userBusinesses.find((b) => b.id === businessId);
+    let business = userBusinesses.find((b) => b.id === businessId);
+    if (!business && userId) {
+      // Recién aceptada una invitación, el negocio aún no está en la lista cargada.
+      const fresh = await fetchUserBusinesses(userId);
+      business = fresh.find((b) => b.id === businessId);
+      if (business) setUserBusinesses(fresh);
+    }
     if (!business) {
       console.error('Business not found in user businesses');
       return;
@@ -165,7 +179,7 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
     // Fetch enabled modules
     const modules = await fetchBusinessModules(businessId);
     setEnabledModules(modules);
-  }, [userBusinesses, fetchBusinessModules]);
+  }, [userBusinesses, userId, fetchUserBusinesses, fetchBusinessModules]);
 
   // Refresh businesses
   const refreshBusinesses = useCallback(async () => {

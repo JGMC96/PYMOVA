@@ -3,7 +3,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { useBusiness } from '@/contexts/BusinessContext';
 import { toast } from '@/hooks/use-toast';
 import { inviteOrigin } from '@/lib/inviteLink';
-import type { AppRole } from '@/types/database';
+import { toRoleAndScope, type TeamAccess } from '@/lib/teamAccess';
+import type { AccessScope, AppRole } from '@/types/database';
 
 
 
@@ -12,6 +13,7 @@ export interface TeamMember {
   full_name: string | null;
   email: string | null;
   role: AppRole;
+  access_scope: AccessScope;
   is_active: boolean;
   joined_at: string | null;
 }
@@ -20,6 +22,7 @@ export interface TeamInvitation {
   id: string;
   email: string;
   role: AppRole;
+  access_scope: AccessScope;
   token: string;
   status: string;
   expires_at: string;
@@ -27,6 +30,21 @@ export interface TeamInvitation {
   accepted_at: string | null;
   updated_at: string;
   invited_by: string | null;
+}
+
+// `as '*'`: access_scope llega con la 0074 y aún no está en types.ts (se regenera al aplicarla).
+const INVITATION_COLUMNS =
+  'id, email, role, access_scope, token, status, expires_at, created_at, accepted_at, updated_at, invited_by' as '*';
+
+/** 0035: salir de un negocio. El último propietario tiene que transferir antes. */
+export async function requestLeaveBusiness(businessId: string): Promise<boolean> {
+  const { error } = await supabase.rpc('leave_business' as never, { _business_id: businessId } as never);
+  if (error) {
+    toast({ title: 'No has podido salir', description: error.message, variant: 'destructive' });
+    return false;
+  }
+  toast({ title: 'Has salido del negocio' });
+  return true;
 }
 
 export function useTeam() {
@@ -80,13 +98,19 @@ export function useTeam() {
     const requestId = ++requestIdRef.current;
     setIsLoading(true);
 
-    const [teamRes, invRes] = await Promise.all([
+    const [teamRes, invRes, limitedRes] = await Promise.all([
       supabase.rpc('get_business_team', { _business_id: activeBusinessId }),
       supabase
         .from('business_invitations')
-        .select('id, email, role, token, status, expires_at, created_at, accepted_at, updated_at, invited_by')
+        .select(INVITATION_COLUMNS)
         .eq('business_id', activeBusinessId)
         .order('created_at', { ascending: false }),
+      // get_business_team no dice el acceso: quién está limitado a Marketing (0074).
+      supabase
+        .from('business_members')
+        .select('user_id')
+        .eq('business_id', activeBusinessId)
+        .eq('access_scope' as never, 'marketing' as never),
     ]);
 
     if (requestId !== requestIdRef.current) return;
@@ -95,14 +119,20 @@ export function useTeam() {
       console.error('get_business_team failed:', teamRes.error);
       toast({ title: 'Error', description: teamRes.error.message, variant: 'destructive' });
     } else {
-      setMembers((teamRes.data ?? []) as TeamMember[]);
+      const limited = new Set((limitedRes.data ?? []).map((m) => m.user_id));
+      setMembers(
+        ((teamRes.data ?? []) as Omit<TeamMember, 'access_scope'>[]).map((m) => ({
+          ...m,
+          access_scope: limited.has(m.user_id) ? 'marketing' : 'full',
+        })),
+      );
     }
 
     if (invRes.error) {
       // Staff members cannot read invitations — silent
       setInvitations([]);
     } else {
-      setInvitations((invRes.data ?? []) as TeamInvitation[]);
+      setInvitations((invRes.data ?? []) as unknown as TeamInvitation[]);
     }
 
     setIsLoading(false);
@@ -113,7 +143,7 @@ export function useTeam() {
   }, [fetchAll]);
 
   const inviteUser = useCallback(
-    async (email: string, role: AppRole) => {
+    async (email: string, access: TeamAccess) => {
       if (!activeBusinessId || !user) return null;
 
       const cleanEmail = email.trim().toLowerCase();
@@ -122,10 +152,10 @@ export function useTeam() {
         .insert({
           business_id: activeBusinessId,
           email: cleanEmail,
-          role,
+          ...toRoleAndScope(access),
           invited_by: user.id,
-        })
-        .select('id, email, role, token, status, expires_at, created_at, accepted_at, updated_at, invited_by')
+        } as never)
+        .select(INVITATION_COLUMNS)
         .single();
 
       if (error) {
@@ -140,7 +170,7 @@ export function useTeam() {
         return null;
       }
 
-      const invitation = data as TeamInvitation;
+      const invitation = data as unknown as TeamInvitation;
       const sent = await sendInvitationEmail(invitation);
 
       toast({
@@ -265,15 +295,7 @@ export function useTeam() {
   /** 0035: salir del negocio activo. El último propietario tiene que transferir antes. */
   const leaveBusiness = useCallback(async () => {
     if (!activeBusinessId) return false;
-    const { error } = await supabase.rpc('leave_business' as never, {
-      _business_id: activeBusinessId,
-    } as never);
-    if (error) {
-      toast({ title: 'No has podido salir', description: error.message, variant: 'destructive' });
-      return false;
-    }
-    toast({ title: 'Has salido del negocio' });
-    return true;
+    return requestLeaveBusiness(activeBusinessId);
   }, [activeBusinessId]);
 
   /** 0035: da la propiedad a otro miembro activo; si no se queda, el actual pasa a administrador. */

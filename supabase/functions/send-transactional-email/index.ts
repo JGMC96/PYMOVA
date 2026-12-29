@@ -83,11 +83,12 @@ async function resolveSaleReceipt(
 
   const { data: membership } = await supabase
     .from('business_members')
-    .select('is_active')
+    .select('is_active, access_scope')
     .eq('business_id', sale.business_id)
     .eq('user_id', callerId)
     .maybeSingle()
-  if (!membership?.is_active) return jsonError('Not allowed', 403)
+  // Quien solo tiene Marketing no toca ventas (0074).
+  if (!membership?.is_active || membership.access_scope !== 'full') return jsonError('Not allowed', 403)
 
   if (!sale.client_id) return jsonError('La venta no tiene cliente', 409)
   const { data: client } = await supabase
@@ -233,7 +234,7 @@ Deno.serve(async (req) => {
 
       const { data: invitation } = await supabase
         .from('business_invitations')
-        .select('id, business_id, email, role, token, status, expires_at')
+        .select('id, business_id, email, role, access_scope, token, status, expires_at')
         .eq('id', invitationId)
         .maybeSingle()
 
@@ -284,7 +285,8 @@ Deno.serve(async (req) => {
       templateData = {
         businessName: business?.name ?? 'tu equipo',
         inviteUrl: `${origin}/invite/${invitation.token}`,
-        roleLabel: ROLE_LABEL[invitation.role] ?? 'Personal',
+        roleLabel:
+          invitation.access_scope === 'marketing' ? 'Solo Marketing' : ROLE_LABEL[invitation.role] ?? 'Personal',
         inviterName:
           (caller.user_metadata?.full_name as string | undefined) ?? undefined,
       }

@@ -5,6 +5,7 @@ import { ProfileSettings } from '@/components/settings/ProfileSettings';
 import { BusinessSettings } from '@/components/settings/BusinessSettings';
 import { RoleSettings } from '@/components/settings/RoleSettings';
 import { TeamSettings } from '@/components/settings/TeamSettings';
+import { LeaveBusinessCard } from '@/components/settings/LeaveBusinessCard';
 import { BillingSettings } from '@/components/settings/BillingSettings';
 import { SecurityAuditSettings } from '@/components/settings/SecurityAuditSettings';
 import { StoreSettings } from '@/components/settings/StoreSettings';
@@ -14,12 +15,14 @@ import { useRoleAccess } from '@/hooks/useRoleAccess';
 import { useBusiness } from '@/contexts/BusinessContext';
 
 const Settings = () => {
-  const { isAdmin } = useRoleAccess('admin');
+  const { isAdmin, marketingOnly } = useRoleAccess('admin');
   const { enabledModules } = useBusiness();
   const hasStore = enabledModules.includes('retail');
   // La pestaña va en la dirección (?tab=…) para poder enlazarla, p. ej. Integraciones.
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get('tab') ?? 'profile';
+  const requestedTab = searchParams.get('tab') ?? 'profile';
+  // Invitado solo a Marketing (0074): su perfil y su acceso, nada del negocio.
+  const tab = marketingOnly && requestedTab !== 'role' ? 'profile' : requestedTab;
 
   return (
     <div className="space-y-6">
@@ -29,7 +32,7 @@ const Settings = () => {
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Configuración</h1>
           <p className="text-muted-foreground">
-            Administra tu perfil, negocio, tienda e integraciones
+            {marketingOnly ? 'Administra tu perfil y tu acceso' : 'Administra tu perfil, negocio, tienda e integraciones'}
           </p>
         </div>
       </div>
@@ -42,12 +45,16 @@ const Settings = () => {
       >
         <TabsList className="flex h-auto w-full flex-wrap justify-start lg:w-auto lg:inline-flex">
           <TabsTrigger value="profile">Mi Perfil</TabsTrigger>
-          <TabsTrigger value="business">Mi Negocio</TabsTrigger>
-          {hasStore && <TabsTrigger value="store">Tienda</TabsTrigger>}
+          {!marketingOnly && <TabsTrigger value="business">Mi Negocio</TabsTrigger>}
+          {hasStore && !marketingOnly && <TabsTrigger value="store">Tienda</TabsTrigger>}
           <TabsTrigger value="role">Mi Rol</TabsTrigger>
-          <TabsTrigger value="team">Equipo</TabsTrigger>
-          <TabsTrigger value="billing">Facturación</TabsTrigger>
-          <TabsTrigger value="integrations">Integraciones</TabsTrigger>
+          {!marketingOnly && (
+            <>
+              <TabsTrigger value="team">Equipo</TabsTrigger>
+              <TabsTrigger value="billing">Facturación</TabsTrigger>
+              <TabsTrigger value="integrations">Integraciones</TabsTrigger>
+            </>
+          )}
           {isAdmin && <TabsTrigger value="audit">Seguridad</TabsTrigger>}
         </TabsList>
 
@@ -66,8 +73,9 @@ const Settings = () => {
           </TabsContent>
         )}
 
-        <TabsContent value="role" className="mt-6">
+        <TabsContent value="role" className="mt-6 space-y-6">
           <RoleSettings />
+          {marketingOnly && <LeaveBusinessCard />}
         </TabsContent>
 
         <TabsContent value="team" className="mt-6">
