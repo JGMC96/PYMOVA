@@ -1,3 +1,4 @@
+import { TEAM_ACCESS_LABEL } from '@/lib/teamAccess';
 import { ShieldCheck, RefreshCw } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -41,7 +42,8 @@ function describe(entry: SecurityAuditEntry): string {
     const role = value(after, 'role') ?? value(before, 'role');
     const oldRole = value(before, 'role');
     if (entry.action === 'INSERT') {
-      return `Se añadió una persona al equipo como ${ROLE_LABEL[role ?? ''] ?? role}`;
+      const como = value(after, 'access_scope') === 'marketing' ? TEAM_ACCESS_LABEL.marketing : ROLE_LABEL[role ?? ''] ?? role;
+      return `Se añadió una persona al equipo como ${como}`;
     }
     if (entry.action === 'DELETE') {
       return 'Se eliminó a una persona del equipo';
@@ -60,7 +62,10 @@ function describe(entry: SecurityAuditEntry): string {
   if (entry.table_name === 'business_invitations') {
     const email = value(after, 'email') ?? value(before, 'email') ?? 'sin correo';
     const role = value(after, 'role') ?? value(before, 'role') ?? '';
-    if (entry.action === 'INSERT') return `Invitación enviada a ${email} como ${ROLE_LABEL[role] ?? role}`;
+    if (entry.action === 'INSERT') {
+      const como = value(after, 'access_scope') === 'marketing' ? TEAM_ACCESS_LABEL.marketing : ROLE_LABEL[role] ?? role;
+      return `Invitación enviada a ${email} como ${como}`;
+    }
     if (entry.action === 'DELETE') return `Invitación cancelada (${email})`;
     const status = value(after, 'status');
     return `Invitación de ${email}: ${status ?? 'actualizada'}`;

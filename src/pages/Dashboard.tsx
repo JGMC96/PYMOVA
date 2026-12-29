@@ -16,7 +16,8 @@ import { CashRegisterPanel } from "@/components/retail/CashRegisterPanel";
 import { EcommercePanel } from "@/components/retail/EcommercePanel";
 import { InventoryView } from "@/components/retail/InventoryView";
 import { LabelsPanel } from "@/components/labels/LabelsPanel";
-import { RETAIL_HOME } from "@/lib/dashboardMenu";
+import { MARKETING_HOME, RETAIL_HOME } from "@/lib/dashboardMenu";
+import { useRoleAccess } from "@/hooks/useRoleAccess";
 import Marketing from "@/pages/dashboard/Marketing";
 import Hr from "@/pages/dashboard/Hr";
 import Informes from "@/pages/dashboard/Informes";
@@ -26,6 +27,7 @@ import LockedModulePage from "@/pages/dashboard/LockedModulePage";
 
 const Dashboard = () => {
   const { user, activeBusiness, signOut } = useBusiness();
+  const { marketingOnly } = useRoleAccess("staff");
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   return (
@@ -45,6 +47,14 @@ const Dashboard = () => {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.3 }}
           >
+            {marketingOnly ? (
+            // Invitado solo a Marketing (0074): cualquier otra dirección lleva ahí.
+            <Routes>
+              <Route path="marketing/*" element={<Marketing />} />
+              <Route path="settings/*" element={<Settings />} />
+              <Route path="*" element={<Navigate to={MARKETING_HOME} replace />} />
+            </Routes>
+            ) : (
             <Routes>
               <Route index element={<DashboardOverview />} />
               <Route path="clients/*" element={<Clients />} />
@@ -74,6 +84,7 @@ const Dashboard = () => {
               } />
               <Route path="settings/*" element={<Settings />} />
             </Routes>
+            )}
           </motion.div>
         </main>
       </div>

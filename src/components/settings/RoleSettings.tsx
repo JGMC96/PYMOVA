@@ -1,10 +1,10 @@
-import { Shield, Crown, UserCog, User } from 'lucide-react';
+import { Shield, Crown, UserCog, User, CalendarDays } from 'lucide-react';
 import { useBusiness } from '@/contexts/BusinessContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import type { AppRole } from '@/types/database';
+import { teamAccessOf, type TeamAccess } from '@/lib/teamAccess';
 
-const ROLE_INFO: Record<AppRole, {
+const ROLE_INFO: Record<TeamAccess, {
   label: string;
   icon: React.ElementType;
   color: string;
@@ -47,6 +47,15 @@ const ROLE_INFO: Record<AppRole, {
       'Productos, precios, costes o stock solo si el propietario se lo permite',
     ],
   },
+  marketing: {
+    label: 'Solo Marketing',
+    icon: CalendarDays,
+    color: 'bg-pink-500/10 text-pink-600 border-pink-500/20',
+    permissions: [
+      'Ver y gestionar el calendario, las ideas, las campañas, los objetivos y las tareas de Marketing',
+      'Sin acceso al resto del negocio: ventas, clientes, productos, facturas, equipo ni ajustes',
+    ],
+  },
 };
 
 export function RoleSettings() {
@@ -62,7 +71,7 @@ export function RoleSettings() {
     );
   }
 
-  const roleInfo = ROLE_INFO[userRole];
+  const roleInfo = ROLE_INFO[teamAccessOf({ role: userRole, access_scope: activeBusiness.access_scope })];
   const RoleIcon = roleInfo.icon;
 
   return (

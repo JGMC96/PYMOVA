@@ -400,8 +400,13 @@ export interface AuditLog {
 }
 
 // Extended types with relations
+/** Acceso de un miembro: a todo el negocio según su rol, o solo a Marketing (0074). */
+export type AccessScope = 'full' | 'marketing';
+
 export interface BusinessWithMembership extends Business {
   role: AppRole;
+  /** Sin él, acceso completo. */
+  access_scope?: AccessScope;
   subscription?: Subscription;
   modules?: BusinessModuleWithKey[];
 }

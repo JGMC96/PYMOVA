@@ -14,6 +14,7 @@ import {
   UserMinus,
   LogOut,
   History,
+  CalendarDays,
 } from 'lucide-react';
 import { useTeam, type TeamInvitation, type TeamMember } from '@/hooks/useTeam';
 import { useBusiness } from '@/contexts/BusinessContext';
@@ -52,18 +53,14 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { toast } from '@/hooks/use-toast';
+import { TEAM_ACCESS_HINT, TEAM_ACCESS_LABEL, teamAccessOf, type TeamAccess } from '@/lib/teamAccess';
 import type { AppRole } from '@/types/database';
 
-const ROLE_LABEL: Record<AppRole, string> = {
-  owner: 'Propietario',
-  admin: 'Administrador',
-  staff: 'Personal',
-};
-
-const ROLE_ICON: Record<AppRole, React.ElementType> = {
+const ACCESS_ICON: Record<TeamAccess, React.ElementType> = {
   owner: Crown,
   admin: UserCog,
   staff: UserIcon,
+  marketing: CalendarDays,
 };
 
 const fecha = (iso: string | null | undefined) =>
@@ -89,7 +86,7 @@ function invitationState(inv: TeamInvitation): { label: string; detail: string; 
 type Confirm = { kind: 'remove'; member: TeamMember } | { kind: 'leave' } | null;
 
 export function TeamSettings() {
-  const { user, refreshBusinesses } = useBusiness();
+  const { user, refreshBusinesses, enabledModules } = useBusiness();
   const { isOwner, isAdmin } = useRoleAccess('admin');
   const {
     members,
@@ -108,7 +105,7 @@ export function TeamSettings() {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<AppRole>('staff');
+  const [access, setAccess] = useState<TeamAccess>('staff');
   const [submitting, setSubmitting] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
@@ -125,7 +122,7 @@ export function TeamSettings() {
 
   const activeOwners = members.filter((m) => m.role === 'owner' && m.is_active).length;
   const transferCandidates = members.filter(
-    (m) => m.user_id !== user?.id && m.is_active && m.role !== 'owner',
+    (m) => m.user_id !== user?.id && m.is_active && m.role !== 'owner' && m.access_scope === 'full',
   );
   const nameOf = (userId: string | null) => {
     if (!userId) return null;
@@ -148,12 +145,12 @@ export function TeamSettings() {
       return;
     }
     setSubmitting(true);
-    const created = await inviteUser(email, role);
+    const created = await inviteUser(email, access);
     setSubmitting(false);
     if (created) {
       setDialogOpen(false);
       setEmail('');
-      setRole('staff');
+      setAccess('staff');
       await handleCopy(created.token);
     }
   };
@@ -190,6 +187,10 @@ export function TeamSettings() {
 
   // Desde la 0030, un administrador solo gestiona al personal.
   const assignableRoles: AppRole[] = isOwner ? ['owner', 'admin', 'staff'] : ['staff'];
+  // «Solo Marketing» (0074) se elige al invitar, si el negocio tiene el módulo.
+  const invitableAccess: TeamAccess[] = enabledModules.includes('marketing')
+    ? [...assignableRoles, 'marketing']
+    : assignableRoles;
 
   return (
     <div className="space-y-6">
@@ -232,7 +233,8 @@ export function TeamSettings() {
             <p className="py-8 text-center text-muted-foreground">No hay miembros todavía</p>
           ) : (
             members.map((m) => {
-              const Icon = ROLE_ICON[m.role];
+              const memberAccess = teamAccessOf(m);
+              const Icon = ACCESS_ICON[memberAccess];
               const isSelf = m.user_id === user?.id;
               // El propietario gestiona a todos; un administrador, solo al personal.
               const canEdit = isAdmin && !isSelf && (isOwner || m.role === 'staff');
@@ -257,7 +259,7 @@ export function TeamSettings() {
 
                   <div className="flex flex-wrap items-center gap-2">
                     {!m.is_active && <Badge variant="destructive">Suspendido</Badge>}
-                    {canEdit ? (
+                    {canEdit && memberAccess !== 'marketing' ? (
                       <Select
                         value={m.role}
                         onValueChange={(v) => updateMemberRole(m.user_id, v as AppRole)}
@@ -269,13 +271,18 @@ export function TeamSettings() {
                           {/* El rol actual siempre aparece, aunque no se pueda asignar. */}
                           {Array.from(new Set<AppRole>([m.role, ...assignableRoles])).map((r) => (
                             <SelectItem key={r} value={r} disabled={!assignableRoles.includes(r)}>
-                              {ROLE_LABEL[r]}
+                              {TEAM_ACCESS_LABEL[r]}
                             </SelectItem>
                           ))}
                         </SelectContent>
                       </Select>
                     ) : (
-                      <Badge variant="outline">{ROLE_LABEL[m.role]}</Badge>
+                      <Badge
+                        variant="outline"
+                        title={canEdit ? 'Para darle otro acceso, quítala e invítala de nuevo' : undefined}
+                      >
+                        {TEAM_ACCESS_LABEL[memberAccess]}
+                      </Badge>
                     )}
 
                     {canEdit && (
@@ -343,7 +350,7 @@ export function TeamSettings() {
                   <div className="min-w-0">
                     <p className="truncate font-medium">{inv.email}</p>
                     <p className="text-sm text-muted-foreground">
-                      {ROLE_LABEL[inv.role]} · caduca el {fecha(inv.expires_at)}
+                      {TEAM_ACCESS_LABEL[teamAccessOf(inv)]} · caduca el {fecha(inv.expires_at)}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -404,7 +411,7 @@ export function TeamSettings() {
                   <div className="min-w-0">
                     <p className="truncate font-medium">{inv.email}</p>
                     <p className="text-sm text-muted-foreground">
-                      {ROLE_LABEL[inv.role]} · enviada el {fecha(inv.created_at)}
+                      {TEAM_ACCESS_LABEL[teamAccessOf(inv)]} · enviada el {fecha(inv.created_at)}
                       {by ? ` por ${by}` : ''}
                     </p>
                   </div>
@@ -441,19 +448,22 @@ export function TeamSettings() {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="invite-role">Rol</Label>
-              <Select value={role} onValueChange={(v) => setRole(v as AppRole)}>
-                <SelectTrigger id="invite-role">
+              <Label htmlFor="invite-role">Acceso</Label>
+              <Select value={access} onValueChange={(v) => setAccess(v as TeamAccess)}>
+                <SelectTrigger id="invite-role" aria-describedby="invite-role-hint">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {assignableRoles.map((r) => (
+                  {invitableAccess.map((r) => (
                     <SelectItem key={r} value={r}>
-                      {ROLE_LABEL[r]}
+                      {TEAM_ACCESS_LABEL[r]}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              <p id="invite-role-hint" className="text-sm text-muted-foreground">
+                {TEAM_ACCESS_HINT[access]}
+              </p>
             </div>
           </div>
           <DialogFooter>
@@ -486,7 +496,7 @@ export function TeamSettings() {
                 <SelectContent>
                   {transferCandidates.map((m) => (
                     <SelectItem key={m.user_id} value={m.user_id}>
-                      {(m.full_name || m.email || 'Sin nombre') + ` · ${ROLE_LABEL[m.role]}`}
+                      {(m.full_name || m.email || 'Sin nombre') + ` · ${TEAM_ACCESS_LABEL[m.role]}`}
                     </SelectItem>
                   ))}
                 </SelectContent>

@@ -31,6 +31,8 @@ export interface MenuAccess {
   /** Propietario, o persona con el permiso «Ver ventas» (0064). */
   canSeeSales: boolean;
   canAdjustStock: boolean;
+  /** Invitado solo a Marketing (0074): no ve ninguna otra entrada. */
+  marketingOnly?: boolean;
 }
 
 export interface MenuItem {
@@ -132,7 +134,7 @@ export function visibleMenu(sections: MenuSection[], access: MenuAccess): Visibl
     .map((section) => ({
       title: section.title,
       items: section.items
-        .filter((item) => !item.allowed || item.allowed(access))
+        .filter((item) => (access.marketingOnly ? item.moduleKey === 'marketing' : !item.allowed || item.allowed(access)))
         .map((item) => ({
           ...item,
           locked: !!item.moduleKey && !access.enabledModules.includes(item.moduleKey),
@@ -146,6 +148,9 @@ export function isMenuItemActive(path: string, pathname: string): boolean {
   if (path === '/dashboard') return pathname === '/dashboard' || pathname === '/dashboard/';
   return pathname === path || pathname.startsWith(path + '/');
 }
+
+/** Única pantalla de quien está invitado solo a Marketing. */
+export const MARKETING_HOME = '/dashboard/marketing';
 
 /** Adonde llevan las rutas antiguas de Retail (enlaces guardados). */
 export const RETAIL_HOME = '/dashboard/sales/pos';
