@@ -467,6 +467,27 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar artículo (0075)', () => {
     });
   });
 
+  it('«Problemas de Shopify»: el total del pedido de un cambio que no cuadra sale como aviso, sin reintento', async () => {
+    const venta = await vender(talla['38']);
+    const aviso = 'Pedido #9001: Shopify da 19,98 € y se cobraron 20,00 € en tienda: revisa el descuento del pedido';
+    await sql`UPDATE sales SET shopify_order_gid = 'gid://shopify/Order/9001', shopify_order_name = '#9001',
+      shopify_order_status = 'done', shopify_order_attempts = 1, shopify_order_error = ${aviso} WHERE id = ${venta}`;
+    const ver = () => asUser(sql, owner, (tx) => tx<{ kind: string; state: string; reference: string; error: string }[]>`
+      SELECT kind, state, reference, error FROM public.get_shopify_problems(${negocio}) WHERE record_id = ${venta}`);
+    expect(await ver()).toEqual([expect.objectContaining({ kind: 'total_pedido', state: 'notice', error: aviso })]);
+    expect((await ver())[0].reference).toContain('#9001');
+    // Reintentar no la toca: el pedido ya existe.
+    await asUser(sql, owner, (tx) => tx`SELECT * FROM public.retry_shopify_problems(${negocio})`);
+    const [s] = await sql<{ shopify_order_status: string; shopify_order_gid: string }[]>`
+      SELECT shopify_order_status, shopify_order_gid FROM sales WHERE id = ${venta}`;
+    expect(s).toEqual({ shopify_order_status: 'done', shopify_order_gid: 'gid://shopify/Order/9001' });
+    // Una venta enviada sin aviso no sale; pasados 30 días, el aviso tampoco.
+    await sql`UPDATE sales SET created_at = now() - interval '31 days' WHERE id = ${venta}`;
+    expect(await ver()).toEqual([]);
+    // Solo administradores, como el resto de la lista.
+    await expect(asUser(sql, ajeno, (tx) => tx`SELECT * FROM public.get_shopify_problems(${negocio})`)).rejects.toMatchObject(PERMISO_DENEGADO);
+  });
+
   it('la migración se puede aplicar dos veces', async () => {
     const file = readFileSync(resolve(__dirname, '../../../drizzle/migrations/0075_cambiar_articulo.sql'), 'utf8');
     await sql.unsafe(file);

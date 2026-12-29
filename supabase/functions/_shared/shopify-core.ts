@@ -1545,6 +1545,22 @@ export function moneyAllocation(allocation: ExchangeAllocationEntry[] | null | u
 }
 
 /**
+ * Precio por unidad de una línea del pedido del TPV, en euros con 2 decimales: el total de la
+ * línea en céntimos entre las unidades, redondeado al céntimo. Lo usan el priceSet del pedido y el
+ * descuento de lo pagado en la web, para que los dos partan del mismo precio (revisión de Shopify
+ * del 29/12: con 50,05 € en 2 unidades, toFixed daba 25,02 y Math.round 25,03).
+ */
+export function posUnitPrice(total: number | string, quantity: number): number {
+  const q = Math.max(Number(quantity) || 0, 1);
+  return Math.round(cents(total) / q) / 100;
+}
+
+/** Importe en euros para notas: «20,00 €». */
+export function eurosText(amount: number): string {
+  return `${(Math.round(Number(amount) * 100) / 100).toFixed(2).replace('.', ',')} €`;
+}
+
+/**
  * Precio del pedido de una venta de cambio con parte pagada en la web. Lo de la web va como un
  * descuento fijo con el número del pedido web, y el pedido queda en lo cobrado en caja:
  * - descuento = Σ(precio por unidad redondeado × cantidad) − cobrado, en céntimos, para que el
@@ -1565,7 +1581,7 @@ export function webExchangeOrderPricing(opts: {
     | null;
   taxes: number[];
 } {
-  const gross = opts.lines.map((l) => cents(Math.round((Number(l.total) / l.quantity) * 100) / 100) * l.quantity);
+  const gross = opts.lines.map((l) => cents(posUnitPrice(l.total, l.quantity)) * l.quantity);
   const grossTotal = gross.reduce((a, b) => a + b, 0);
   const charged = Math.min(Math.max(cents(opts.charged), 0), grossTotal);
   if (charged <= 0) {
@@ -1598,6 +1614,8 @@ export function webExchangeNoteLine(opts: {
   saleNumber: string | null;
   lines: Array<{ old?: string; new?: string; quantity: number | string }>;
   exchangedAt: string | Date;
+  /** 0075: diferencia cobrada en caja (artículo nuevo más caro). No está en este pedido. */
+  chargedInStore?: number | null;
 }): string {
   const fmt = (name: string, qty: number | string) => (Number(qty) > 1 ? `${Number(qty)} × ${name}` : name);
   const olds = opts.lines.filter((l) => l.old).map((l) => fmt(l.old as string, l.quantity));
@@ -1606,6 +1624,9 @@ export function webExchangeNoteLine(opts: {
     `${webExchangeMarker(opts.returnId)} Cambiado en tienda el ${madridDate(opts.exchangedAt)}`,
     `(${opts.returnNumber}${opts.saleNumber ? `, ${opts.saleNumber}` : ''}):`,
     `${olds.join(', ') || 'par devuelto'} por ${news.join(', ') || 'otra talla'}.`,
+    ...(Number(opts.chargedInStore ?? 0) > 0.005
+      ? [`Se cobraron además ${eurosText(Number(opts.chargedInStore))} en tienda, que no están en este pedido ni los devuelve la tienda.`]
+      : []),
     'Si devuelve el par nuevo: reembolsar sin «Reponer» y dar de alta esa talla a mano en Stockagile.',
   ].join(' ');
 }

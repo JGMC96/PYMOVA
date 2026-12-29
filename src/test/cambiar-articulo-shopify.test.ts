@@ -4,8 +4,8 @@
 // mixto solo devuelve la parte de dinero.
 import { describe, expect, it } from 'vitest';
 import {
-  exchangePartsMatch, exchangeSaleTransactions, moneyAllocation, planExchangeRefundTransactions, posSaleTransactions,
-  webExchangeOrderPricing, webOrderPart, type ShopifyOrderTransaction,
+  eurosText, exchangePartsMatch, exchangeSaleTransactions, moneyAllocation, planExchangeRefundTransactions, posSaleTransactions,
+  posUnitPrice, webExchangeNoteLine, webExchangeOrderPricing, webOrderPart, type ShopifyOrderTransaction,
 } from '../../supabase/functions/_shared/shopify-core';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -94,5 +94,55 @@ describe('reembolso de un reparto mixto', () => {
     ]);
     // Con el reparto entero buscaría un cobro «web_order» que no existe.
     expect(() => planExchangeRefundTransactions([tx('t1', 'Tarjeta', '20.00')], reparto)).toThrow(/web_order/);
+  });
+});
+
+// Revisión de Shopify del 29/12, punto 1: el pedido manda priceSet = money(precio por unidad) (toFixed)
+// y el descuento parte del mismo precio. Si no coinciden, el pedido queda unos céntimos por debajo.
+describe('mismo precio por unidad en el pedido y en el descuento', () => {
+  // Lo que hace Shopify con el pedido: Σ(priceSet × cantidad) − descuento fijo.
+  const totalEnShopify = (lines: Array<{ total: number; quantity: number }>, charged: number) => {
+    const { discount } = webExchangeOrderPricing({ orderNumber: '#1001', lines, charged, ratePercent: 21 });
+    const bruto = lines.reduce((s, l) => s + Math.round(Number(posUnitPrice(l.total, l.quantity).toFixed(2)) * 100) * l.quantity, 0);
+    const desc = discount && 'itemFixedDiscountCode' in discount ? Math.round(Number(discount.itemFixedDiscountCode.amount.toFixed(2)) * 100) : 0;
+    return (bruto - desc) / 100;
+  };
+
+  it('50,05 € en 2 unidades: 25,03 en los dos sitios y el pedido queda en lo cobrado', () => {
+    expect(posUnitPrice(50.05, 2)).toBe(25.03);
+    expect(posUnitPrice(50.05, 2).toFixed(2)).toBe('25.03');
+    expect(totalEnShopify([{ total: 50.05, quantity: 2 }], 20)).toBe(20);
+  });
+
+  it('todos los totales de 50 a 400 €, con 1, 2 y 3 unidades, cobrando 20 €', () => {
+    const fallos: string[] = [];
+    for (let c = 5000; c <= 40000; c++) {
+      for (const quantity of [1, 2, 3]) {
+        const total = c / 100;
+        if (totalEnShopify([{ total, quantity }], 20) !== 20) fallos.push(`${total}/${quantity}`);
+      }
+    }
+    expect(fallos.slice(0, 5)).toEqual([]);
+  });
+
+  it('varias líneas con céntimos impares', () => {
+    expect(totalEnShopify([{ total: 50.05, quantity: 2 }, { total: 99.99, quantity: 3 }, { total: 0.03, quantity: 2 }], 37.5)).toBe(37.5);
+  });
+});
+
+describe('importes en las notas (punto 3)', () => {
+  it('formato de euros', () => {
+    expect(eurosText(20)).toBe('20,00 €');
+    expect(eurosText(1234.5)).toBe('1234,50 €');
+  });
+
+  it('la nota del pedido web dice lo cobrado en tienda, si lo hubo', () => {
+    const base = {
+      returnId: '12345678-aaaa-bbbb-cccc-1234567890ab', returnNumber: 'DEV-000070', saleNumber: 'VTA-000300',
+      lines: [{ old: 'Bota · 38', new: 'Sandalia · 38', quantity: 1 }], exchangedAt: '2026-12-29T10:00:00Z',
+    };
+    expect(webExchangeNoteLine({ ...base, chargedInStore: 20 })).toContain('Se cobraron además 20,00 € en tienda');
+    expect(webExchangeNoteLine({ ...base, chargedInStore: 0 })).not.toContain('Se cobraron');
+    expect(webExchangeNoteLine(base)).not.toContain('Se cobraron');
   });
 });

@@ -851,3 +851,116 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.create_web_exchange(uuid, uuid, jsonb, numeric, text, numeric, jsonb, numeric, uuid, uuid, uuid, uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_web_exchange(uuid, uuid, jsonb, numeric, text, numeric, jsonb, numeric, uuid, uuid, uuid, uuid, text) TO authenticated, service_role;
+
+-- 5. Aviso del total del pedido en «Problemas de Shopify» -----------------------------------------
+-- Revisión de Shopify del 29/12, punto 2. shopify-pos-order comprueba que el pedido de un cambio con
+-- parte web queda en lo cobrado en caja (totalPriceSet). Si no, el pedido ya existe y no se crea
+-- otro: deja el aviso en sales.shopify_order_error con el pedido enlazado (markDone borra el error
+-- antes; nadie más lo escribe con el pedido ya creado). get_shopify_problems (cuerpo de la 0073, que
+-- la 0074 no toca) añade 'total_pedido' en estado 'notice' durante 30 días: no se reintenta, porque
+-- el pedido ya existe (retry_shopify_problems solo toca ventas sin pedido y no cambia).
+CREATE OR REPLACE FUNCTION public.get_shopify_problems(_business_id uuid)
+RETURNS TABLE(kind text, state text, record_id uuid, reference text, error text, attempts integer, happened_at timestamptz)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $$
+BEGIN
+  IF NOT (has_min_role(_business_id, 'admin') OR is_super_admin()) THEN
+    RAISE EXCEPTION 'Solo un administrador puede ver los envíos a Shopify' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  SELECT 'venta'::text,
+         CASE WHEN s.shopify_order_status = 'failed' THEN 'failed' ELSE 'retrying' END,
+         s.id, s.sale_number, s.shopify_order_error, s.shopify_order_attempts, s.created_at
+  FROM sales s
+  WHERE s.business_id = _business_id AND s.shopify_order_gid IS NULL
+    AND (s.shopify_order_status = 'failed' OR (s.shopify_order_attempts > 0 AND s.shopify_order_error IS NOT NULL))
+  UNION ALL
+  SELECT 'devolucion'::text,
+         CASE WHEN r.shopify_refund_status = 'failed' THEN 'failed'
+              WHEN s.shopify_order_gid IS NULL AND s.shopify_order_status = 'failed' THEN 'waiting'
+              ELSE 'retrying' END,
+         r.id, r.return_number,
+         CASE WHEN s.shopify_order_gid IS NULL AND s.shopify_order_status = 'failed'
+              THEN 'Esperando a que se envíe su venta ' || s.sale_number
+              ELSE r.shopify_refund_error END,
+         r.shopify_refund_attempts, r.created_at
+  FROM sale_returns r
+  JOIN sales s ON s.id = r.sale_id
+  WHERE r.business_id = _business_id AND r.shopify_refund_gid IS NULL
+    AND (r.shopify_refund_status = 'failed'
+         OR (r.shopify_refund_attempts > 0 AND r.shopify_refund_error IS NOT NULL)
+         OR (s.shopify_order_gid IS NULL AND s.shopify_order_status = 'failed'))
+  UNION ALL
+  SELECT 'stock'::text, 'failed', q.id,
+         COALESCE(p.name || COALESCE(' · ' || v.name, ''), 'Artículo'),
+         q.last_error, q.attempts, q.created_at
+  FROM shopify_inventory_pushes q
+  LEFT JOIN products p ON p.id = q.local_product_id
+  LEFT JOIN product_variants v ON v.id = q.local_variant_id
+  WHERE q.business_id = _business_id AND q.status = 'failed'
+  UNION ALL
+  SELECT 'aviso'::text, 'failed', e.id, e.topic, e.message, e.attempts, e.created_at
+  FROM integration_webhook_events e
+  WHERE e.business_id = _business_id AND e.integration_key = 'shopify' AND e.status = 'error'
+  UNION ALL
+  SELECT 'stockagile'::text, 'failed', m.id,
+         COALESCE(p.name || COALESCE(' · ' || v.name, ''), 'Artículo')
+           || ' (' || CASE WHEN m.quantity > 0 THEN '+' ELSE '' END || m.quantity || ')',
+         m.last_error, m.attempts, m.created_at
+  FROM stockagile_stock_moves m
+  LEFT JOIN products p ON p.id = m.local_product_id
+  LEFT JOIN product_variants v ON v.id = m.local_variant_id
+  WHERE m.business_id = _business_id AND m.status IN ('failed', 'review')
+  UNION ALL
+  SELECT 'correccion'::text,
+         CASE WHEN c.shopify_note_status = 'failed' THEN 'failed' ELSE 'retrying' END,
+         c.id, s.sale_number, c.shopify_note_error, c.shopify_note_attempts, c.created_at
+  FROM sale_corrections c
+  JOIN sales s ON s.id = c.sale_id
+  WHERE c.business_id = _business_id AND c.field = 'payment'
+    AND (c.shopify_note_status = 'failed'
+         OR (c.shopify_note_status IN ('pending', 'sending') AND c.shopify_note_attempts > 0 AND c.shopify_note_error IS NOT NULL))
+  UNION ALL
+  SELECT 'cambio_web'::text,
+         CASE WHEN r.web_note_status = 'failed' THEN 'failed' ELSE 'retrying' END,
+         r.id, r.return_number || ' · ' || o.order_number, r.web_note_error, r.web_note_attempts, r.created_at
+  FROM sale_returns r
+  JOIN online_orders o ON o.id = r.online_order_id
+  WHERE r.business_id = _business_id
+    AND (r.web_note_status = 'failed'
+         OR (r.web_note_status IN ('pending', 'sending') AND r.web_note_attempts > 0 AND r.web_note_error IS NOT NULL))
+  UNION ALL
+  SELECT 'reembolso_cambiado'::text, 'notice', ov.id,
+         o.order_number || ' · ' || COALESCE(p.name || COALESCE(' · ' || v.name, ''), 'Artículo'),
+         'Este par ya se cambió en tienda (' || COALESCE(ov.return_numbers, 'DEV-…') || ') y se ha reembolsado con «Reponer»: '
+           || CASE
+                WHEN q.status = 'done' THEN 'se han quitado ' || ov.quantity || ' de más en Shopify.'
+                WHEN q.status IN ('failed', 'skipped') THEN 'no se han podido quitar ' || ov.quantity
+                  || ' de más en Shopify: revísalo en Shopify.'
+                ELSE 'se van a quitar ' || ov.quantity || ' de más en Shopify (pendiente de envío).'
+              END
+           || ' Si se devolvió el par nuevo, dalo de alta a mano en Stockagile.',
+         0, ov.created_at
+  FROM shopify_refund_exchange_overlaps ov
+  JOIN online_orders o ON o.id = ov.order_id
+  LEFT JOIN shopify_inventory_pushes q ON q.id = ov.push_id
+  LEFT JOIN products p ON p.id = ov.local_product_id
+  LEFT JOIN product_variants v ON v.id = ov.local_variant_id
+  WHERE ov.business_id = _business_id AND ov.created_at > now() - interval '30 days'
+  UNION ALL
+  SELECT 'total_pedido'::text, 'notice', s.id,
+         s.sale_number || COALESCE(' · ' || s.shopify_order_name, ''),
+         s.shopify_order_error, s.shopify_order_attempts, s.created_at
+  FROM sales s
+  WHERE s.business_id = _business_id AND s.shopify_order_gid IS NOT NULL
+    AND s.shopify_order_error IS NOT NULL AND s.created_at > now() - interval '30 days'
+  ORDER BY 7 DESC
+  LIMIT 200;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.get_shopify_problems(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_shopify_problems(uuid) TO authenticated, service_role;

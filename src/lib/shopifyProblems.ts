@@ -5,9 +5,12 @@
  * cambio_web (0073): la nota «Cambio en tienda» en el pedido web de un cambio de talla.
  * reembolso_cambiado (0073, estado «notice»): un par ya cambiado en tienda que se reembolsó en la
  * web con «Reponer»; ya se ha corregido el stock de Shopify, es solo un aviso.
+ * total_pedido (0075, estado «notice»): el pedido de un cambio con parte web no quedó en lo cobrado
+ * en caja; el pedido ya existe, no se reintenta: hay que revisar su descuento en Shopify.
  */
 export type ShopifyProblemKind =
-  | 'venta' | 'devolucion' | 'stock' | 'aviso' | 'stockagile' | 'correccion' | 'cambio_web' | 'reembolso_cambiado';
+  | 'venta' | 'devolucion' | 'stock' | 'aviso' | 'stockagile' | 'correccion' | 'cambio_web' | 'reembolso_cambiado'
+  | 'total_pedido';
 export type ShopifyProblemState = 'failed' | 'retrying' | 'waiting' | 'notice';
 
 export interface ShopifyProblem {
@@ -29,6 +32,7 @@ export const KIND_LABEL: Record<ShopifyProblemKind, string> = {
   correccion: 'Pago corregido',
   cambio_web: 'Cambio de pedido web',
   reembolso_cambiado: 'Reembolso de un par cambiado',
+  total_pedido: 'Total del pedido de un cambio',
 };
 
 export const STATE_LABEL: Record<ShopifyProblemState, string> = {
