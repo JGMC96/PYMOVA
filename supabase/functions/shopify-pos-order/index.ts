@@ -297,8 +297,10 @@ async function sendWebExchangeNotes(admin: SupabaseClient, businessId: string): 
 
       // 0075: si el artículo nuevo costaba más, la diferencia se cobró en caja: que conste en la nota
       // (revisión de Shopify del 29/12, punto 3), para que quien reembolse en la web lo sepa.
-      const { data: exchangeSale } = await admin.from('sales')
+      // Si la lectura falla, se reintenta: con la marca ya puesta, la nota no se corregiría después.
+      const { data: exchangeSale, error: exchangeSaleError } = await admin.from('sales')
         .select('total, exchange_allocation').eq('exchange_return_id', row.id).maybeSingle();
+      if (exchangeSaleError) throw new Error(`No se pudo leer la venta del cambio: ${exchangeSaleError.message}`);
       const chargedInStore = exchangeSale
         ? Math.max(Math.round((Number(exchangeSale.total) - webOrderPart(exchangeSale.exchange_allocation)) * 100) / 100, 0)
         : 0;
