@@ -75,6 +75,7 @@ export type Database = {
         Row: {
           accepted_at: string | null
           accepted_by: string | null
+          access_scope: string
           business_id: string
           created_at: string
           email: string
@@ -90,6 +91,7 @@ export type Database = {
         Insert: {
           accepted_at?: string | null
           accepted_by?: string | null
+          access_scope?: string
           business_id: string
           created_at?: string
           email: string
@@ -104,6 +106,7 @@ export type Database = {
         Update: {
           accepted_at?: string | null
           accepted_by?: string | null
+          access_scope?: string
           business_id?: string
           created_at?: string
           email?: string
@@ -127,6 +130,7 @@ export type Database = {
       }
       business_members: {
         Row: {
+          access_scope: string
           business_id: string
           id: string
           invited_at: string | null
@@ -137,6 +141,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          access_scope?: string
           business_id: string
           id?: string
           invited_at?: string | null
@@ -146,6 +151,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          access_scope?: string
           business_id?: string
           id?: string
           invited_at?: string | null
@@ -4994,6 +5000,7 @@ export type Database = {
           ok: boolean
         }[]
       }
+      belongs_to_business: { Args: { _business_id: string }; Returns: boolean }
       business_local_date: {
         Args: { _at?: string; _business_id: string }
         Returns: string
@@ -5002,7 +5009,9 @@ export type Database = {
         Args: { _business_id: string }
         Returns: boolean
       }
+      can_manage_marketing: { Args: { _business_id: string }; Returns: boolean }
       can_see_sales: { Args: { _business_id: string }; Returns: boolean }
+      can_use_marketing: { Args: { _business_id: string }; Returns: boolean }
       cash_movement_actor: {
         Args: { _authorization_id: string; _business_id: string }
         Returns: string
@@ -5596,6 +5605,13 @@ export type Database = {
           employee_id: string
         }[]
       }
+      get_marketing_team: {
+        Args: { _business_id: string }
+        Returns: {
+          full_name: string
+          user_id: string
+        }[]
+      }
       get_my_permissions: {
         Args: { _business_id: string }
         Returns: {
@@ -5837,6 +5853,7 @@ export type Database = {
         }
         Returns: boolean
       }
+      has_marketing_scope: { Args: { _business_id: string }; Returns: boolean }
       has_min_role: {
         Args: {
           _business_id: string
