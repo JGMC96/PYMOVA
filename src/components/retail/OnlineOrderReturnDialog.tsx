@@ -74,8 +74,8 @@ export function OnlineOrderReturnDialog({ order, onOpenChange, isSubmitting, onS
 
         {order?.source === 'shopify' ? (
           <p className="rounded-lg bg-muted px-3 py-3 text-sm">
-            Los pedidos de Shopify se devuelven en Shopify (reembolso con «Reponer»). Para cambiar la talla en la
-            tienda, busca el pedido en el Historial del TPV y pulsa «Cambiar talla».
+            Los pedidos de Shopify se devuelven en Shopify (reembolso con «Reponer»). Para cambiarlo en la tienda
+            (otra talla u otro artículo), busca el pedido en el Historial del TPV y pulsa «Cambiar».
           </p>
         ) : (
         <div className="space-y-4">

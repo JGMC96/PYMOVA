@@ -21,7 +21,7 @@ import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
   appendCorrectionNote, correctionMarker, EXCHANGE_TAG, exchangePartsMatch, exchangeSaleTransactions, expectedSaleTransactions,
-  isWebPaidAllocation, WEB_EXCHANGE_POS_TAG, WEB_EXCHANGE_TAG, webExchangeMarker, webExchangeNoteLine, webExchangeOrderDiscount,
+  moneyAllocation, WEB_EXCHANGE_POS_TAG, WEB_EXCHANGE_TAG, webExchangeMarker, webExchangeNoteLine, webExchangeOrderPricing, webOrderPart,
   orderPaymentsMatch, PAYMENT_CORRECTED_TAG, paymentCorrectionNoteLine, POS_PAYMENT_GATEWAY, posLineTaxes, posOrderAttributes,
   posOrderSearchQuery, posSaleTransactions, posTicketTags, POS_TAX_TITLE, type ExchangeAllocationEntry, type PaymentCorrectionValue,
   type ShopifyOrderTransaction,
@@ -47,7 +47,7 @@ const json = (body: unknown, status = 200) =>
 const ORDER_CREATE = `
   mutation PosOrder($order: OrderCreateOrderInput!, $options: OrderCreateOptionsInput) {
     orderCreate(order: $order, options: $options) {
-      order { id name }
+      order { id name totalPriceSet { shopMoney { amount } } }
       userErrors { field message }
     }
   }
@@ -491,11 +491,18 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
       }
 
       const lines = sale.sale_items.filter((i) => i.quantity > 0);
-      // Pagado en la web (0073): pedido de 0 €, sin IVA ni cobros; lo pagado va como descuento.
-      const webPaid = isWebPaidAllocation(sale.exchange_allocation);
-      const webOrder = webPaid ? await webOrderOf(sale) : null;
+      // Pagado en la web (0073, 0075): lo pagado en la web va siempre como descuento, nunca como
+      // cobro, y el pedido queda en lo cobrado en caja, con el IVA solo de eso. Sin cobro, 0 €.
+      const voucher = Number(sale.voucher_amount ?? 0);
+      const webPart = sale.exchange_return_id ? webOrderPart(sale.exchange_allocation) : 0;
+      const charged = Math.round((Number(sale.total) - webPart) * 100) / 100;
+      if (charged < 0) throw new Error(`Lo pagado en la web (${webPart.toFixed(2)} €) pasa del total de la venta`);
+      const webOrder = webPart > 0 ? await webOrderOf(sale) : null;
+      const webPricing = webPart > 0
+        ? webExchangeOrderPricing({ orderNumber: webOrder, lines: lines.map((i) => ({ total: i.total, quantity: i.quantity })), charged, ratePercent: taxRate })
+        : null;
       // El IVA va dentro del precio (taxesIncluded): el total del pedido no cambia.
-      const taxes = webPaid ? lines.map(() => 0) : posLineTaxes(lines.map((i) => Number(i.total)), taxRate, sale.tax);
+      const taxes = webPricing ? webPricing.taxes : posLineTaxes(lines.map((i) => Number(i.total)), taxRate, sale.tax);
       const lineItems = lines.map((i, n) => {
         const variant = (i.variant_id && byVariant.get(i.variant_id)) || (i.product_id && byProduct.get(i.product_id));
         const unit = Number(i.total) / i.quantity;
@@ -526,7 +533,7 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
         sourceIdentifier: sale.id,
         // El número de ticket va como etiqueta para buscar el pedido con el código de barras.
         tags: [
-          POS_TAG, 'Venta en tienda', ...(sale.exchange_return_id ? [EXCHANGE_TAG] : []), ...(webPaid ? [WEB_EXCHANGE_POS_TAG] : []),
+          POS_TAG, 'Venta en tienda', ...(sale.exchange_return_id ? [EXCHANGE_TAG] : []), ...(webPart > 0 ? [WEB_EXCHANGE_POS_TAG] : []),
           ...posTicketTags(sale.sale_number, seller),
         ],
         customAttributes: attributes,
@@ -541,17 +548,15 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
       // Una venta de 0 € va sin cobros: queda como pagada solo con financialStatus.
       // Un cambio de talla: el valor devuelto con las pasarelas del ticket original y la diferencia
       // cobrada con la suya (nunca la forma «exchange», que en Shopify no existe).
-      if (webPaid) {
-        const nonExchange = (paymentsBySale.get(sale.id) ?? []).filter((p) => p.method !== 'exchange' && Number(p.amount) > 0);
-        if (nonExchange.length) throw new Error('Un cambio pagado en la web no puede llevar otros cobros');
-        if (!exchangePartsMatch(sale.exchange_allocation, Number(sale.total))) {
-          throw new Error(`El reparto del cambio no suma el total de la venta (${Number(sale.total).toFixed(2)} €)`);
-        }
-        const discount = webExchangeOrderDiscount(webOrder, lines.map((i) => Number(i.total)));
-        if (discount) order.discountCode = discount;
+      // Lo pagado con vale va aparte (sales.voucher_amount), con su pasarela.
+      const discount = webPricing?.discount;
+      if (discount) {
+        order.discountCode = 'itemFixedDiscountCode' in discount
+          ? { itemFixedDiscountCode: { code: discount.itemFixedDiscountCode.code, amountSet: money(discount.itemFixedDiscountCode.amount) } }
+          : discount;
       }
-      const exchangeParts = sale.exchange_return_id && !webPaid
-        ? exchangeSaleTransactions(sale.exchange_allocation, paymentsBySale.get(sale.id) ?? [])
+      const exchangeParts = sale.exchange_return_id
+        ? exchangeSaleTransactions(moneyAllocation(sale.exchange_allocation), paymentsBySale.get(sale.id) ?? [])
         : null;
       const mixed = exchangeParts ?? (sale.payment_method === 'mixed'
         ? (paymentsBySale.get(sale.id) ?? [])
@@ -559,11 +564,11 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
           .map((p) => ({ gateway: PAYMENT_LABEL[p.method] ?? p.method, amount: p.amount }))
         : null);
       if (!exchangeParts && sale.payment_method === 'mixed' && !mixed?.length) throw new Error('Faltan las formas de pago de la venta mixta');
-      if (exchangeParts && Number(sale.total) > 0 && !exchangeParts.length) throw new Error('Falta el reparto del cambio de talla');
-      if (exchangeParts && !exchangePartsMatch(exchangeParts, Number(sale.total))) {
-        throw new Error(`Los cobros del cambio de talla no suman el total de la venta (${Number(sale.total).toFixed(2)} €)`);
+      if (exchangeParts && charged - voucher > 0.01 && !exchangeParts.length) throw new Error('Falta el reparto del cambio');
+      if (exchangeParts && !exchangePartsMatch(exchangeParts, charged, voucher)) {
+        throw new Error(`Los cobros del cambio no suman lo cobrado en la venta (${charged.toFixed(2)} €)`);
       }
-      const transactions = webPaid ? [] : posSaleTransactions(Number(sale.total), Number(sale.voucher_amount ?? 0), mixed ?? gateway);
+      const transactions = posSaleTransactions(charged, voucher, mixed ?? gateway);
       if (transactions.length > 0) {
         order.transactions = transactions.map((t) => ({
           kind: 'SALE', status: 'SUCCESS', gateway: t.gateway, amountSet: money(t.amount),
@@ -572,13 +577,24 @@ async function sendSales(admin: SupabaseClient, businessId: string, connection: 
       if (connection.default_location_gid) order.fulfillment = { locationId: connection.default_location_gid };
 
       const result = await shopifyGraphql<{
-        orderCreate: { order: { id: string; name: string } | null; userErrors: { message: string }[] };
+        orderCreate: {
+          order: { id: string; name: string; totalPriceSet?: { shopMoney: { amount: string } } | null } | null;
+          userErrors: { message: string }[];
+        };
       }>(ORDER_CREATE, { order, options: { inventoryBehaviour: 'BYPASS', sendReceipt: false, sendFulfillmentReceipt: false } }, { requiredScopes: ['write_orders'] });
 
       const errors = result.orderCreate.userErrors ?? [];
       if (errors.length || !result.orderCreate.order) throw new Error(errors.map((e) => e.message).join('; ') || 'Shopify no devolvió el pedido');
 
       await markDone(admin, sale, result.orderCreate.order);
+      // 0075: el pedido de un cambio con parte web tiene que quedar en lo cobrado. Si Shopify reparte
+      // el descuento de otra forma, el pedido ya existe (no se crea otro): se deja el aviso en la venta.
+      const shopTotal = result.orderCreate.order.totalPriceSet?.shopMoney.amount;
+      if (webPart > 0 && shopTotal != null && Math.abs(Number(shopTotal) - charged) > 0.01) {
+        const warning = `Pedido ${result.orderCreate.order.name}: Shopify da ${Number(shopTotal).toFixed(2)} € y se cobraron ${charged.toFixed(2)} €: revísalo`;
+        console.error(warning);
+        await admin.from('sales').update({ shopify_order_error: warning }).eq('id', sale.id);
+      }
       created++;
     } catch (error) {
       const attempts = sale.shopify_order_attempts + 1;

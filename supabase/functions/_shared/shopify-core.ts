@@ -1225,10 +1225,15 @@ export function exchangeSaleTransactions(
 /**
  * ¿Suman las partes de un cambio el importe esperado (con 1 céntimo de margen)? Si no, el pedido
  * nuevo quedaría pagado a medias o el reembolso no cuadraría: mejor parar con un error claro
- * (revisión de Shopify de la #118).
+ * (revisión de Shopify de la #118). Lo pagado con vale (0075) va en la venta, no en sus pagos:
+ * se suma aparte con `voucherAmount`.
  */
-export function exchangePartsMatch(parts: { amount: number | string }[] | null | undefined, expected: number): boolean {
-  const total = (parts ?? []).reduce((sum, p) => sum + cents(p.amount), 0);
+export function exchangePartsMatch(
+  parts: { amount: number | string }[] | null | undefined,
+  expected: number,
+  voucherAmount: number | string = 0,
+): boolean {
+  const total = (parts ?? []).reduce((sum, p) => sum + cents(p.amount), 0) + Math.max(cents(voucherAmount), 0);
   return Math.abs(total - cents(expected)) <= 1;
 }
 
@@ -1519,6 +1524,63 @@ export function webExchangeOrderDiscount(
   const total = lineTotals.reduce<number>((sum, t) => sum + cents(t), 0);
   if (total <= 0) return null;
   return { itemPercentageDiscountCode: { code: webExchangeDiscountTitle(orderNumber), percentage: 100 } };
+}
+
+// ── «Cambiar artículo» (0075): parte pagada en la web y parte cobrada en caja ────────────────
+
+/**
+ * Lo pagado en la web dentro del reparto de un cambio, en euros. Un reparto puede mezclar la web
+ * con la caja: un cambio web en el que se cobró una diferencia, o el par que sale de volver a
+ * cambiarlo (revisión de Shopify, 29/12, punto 2.1).
+ */
+export function webOrderPart(allocation: ExchangeAllocationEntry[] | null | undefined): number {
+  return (allocation ?? [])
+    .filter((e) => e.method === WEB_ORDER_METHOD)
+    .reduce((sum, e) => sum + Math.max(cents(e.amount), 0), 0) / 100;
+}
+
+/** El reparto sin lo pagado en la web: lo que se cobró o se reembolsa con dinero. */
+export function moneyAllocation(allocation: ExchangeAllocationEntry[] | null | undefined): ExchangeAllocationEntry[] {
+  return (allocation ?? []).filter((e) => e.method !== WEB_ORDER_METHOD);
+}
+
+/**
+ * Precio del pedido de una venta de cambio con parte pagada en la web. Lo de la web va como un
+ * descuento fijo con el número del pedido web, y el pedido queda en lo cobrado en caja:
+ * - descuento = Σ(precio por unidad redondeado × cantidad) − cobrado, en céntimos, para que el
+ *   total del pedido sea siempre lo cobrado, sin céntimos sueltos (el descuento fijo se resta una
+ *   vez del total del pedido);
+ * - si no se cobró nada, el 100 % de la 0073;
+ * - IVA: solo de lo cobrado, repartido entre las líneas según su importe.
+ */
+export function webExchangeOrderPricing(opts: {
+  orderNumber: string | null | undefined;
+  lines: Array<{ total: number | string; quantity: number }>;
+  charged: number;
+  ratePercent: number;
+}): {
+  discount:
+    | { itemPercentageDiscountCode: { code: string; percentage: number } }
+    | { itemFixedDiscountCode: { code: string; amount: number } }
+    | null;
+  taxes: number[];
+} {
+  const gross = opts.lines.map((l) => cents(Math.round((Number(l.total) / l.quantity) * 100) / 100) * l.quantity);
+  const grossTotal = gross.reduce((a, b) => a + b, 0);
+  const charged = Math.min(Math.max(cents(opts.charged), 0), grossTotal);
+  if (charged <= 0) {
+    return { discount: webExchangeOrderDiscount(opts.orderNumber, opts.lines.map((l) => l.total)), taxes: gross.map(() => 0) };
+  }
+  // Lo cobrado, repartido por línea según su importe; el céntimo que sobre, a la línea más grande.
+  const share = gross.map((g) => (grossTotal > 0 ? Math.floor((charged * g) / grossTotal) : 0));
+  const rest = charged - share.reduce((a, b) => a + b, 0);
+  if (rest !== 0) share[gross.indexOf(Math.max(...gross))] += rest;
+  const taxes = posLineTaxes(share.map((c) => c / 100), opts.ratePercent, null);
+  const amount = grossTotal - charged;
+  return {
+    discount: amount > 0 ? { itemFixedDiscountCode: { code: webExchangeDiscountTitle(opts.orderNumber), amount: amount / 100 } } : null,
+    taxes,
+  };
 }
 
 /** Marca de la línea de nota de un cambio en el pedido web: no se repite si se reintenta. */

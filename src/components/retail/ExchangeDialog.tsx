@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Clock, Loader2, Lock } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowLeftRight, Clock, Loader2, Lock } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -15,15 +15,18 @@ import { useSellerSession } from '@/contexts/SellerSessionContext';
 import { useCashRegister } from '@/hooks/useCashRegister';
 import { useSaleReturns, type SaleDetailLine } from '@/hooks/useSaleReturns';
 import { useSizeExchange } from '@/hooks/useSizeExchange';
+import type { ProductWithStock } from '@/hooks/useInventory';
 import { VARIANT_COLUMNS } from '@/lib/catalogCosts';
 import { suggestedOpening } from '@/lib/cierreCaja';
 import { discountPct } from '@/lib/sellerSession';
 import { REFUND_LABELS } from '@/lib/storeProfiles';
 import {
-  defaultDifferenceMethod, EXCHANGE_CHARGE_METHODS, EXCHANGE_REFUND_METHODS, exchangeCredit, exchangeTotals,
-  isLateExchange, sortSizes,
+  defaultDifferenceMethod, EXCHANGE_REFUND_METHODS, exchangeChargePlan, exchangeCredit, exchangeTotals,
+  isLateExchange, sortSizes, type ExchangeCharge,
 } from '@/lib/cambioTalla';
 import { OpenRegisterDialog } from './OpenRegisterDialog';
+import { ExchangeCatalogLoader, ExchangeItemPicker, type ExchangeChoice } from './ExchangeItemPicker';
+import { ExchangeChargeFields } from './ExchangeChargeFields';
 
 interface Size {
   id: string;
@@ -47,9 +50,13 @@ interface ExchangeDialogProps {
   onExchanged?: (newSaleId: string) => void;
 }
 
+const NO_CHARGE: ExchangeCharge = { voucher: null, mode: 'cash', cashPart: null, cashReceived: null };
+
 /**
- * Cambiar talla en un paso (0070): por otra talla del mismo modelo. Desde la 0072, al precio pagado
- * por el par devuelto, sin diferencia. Siempre con la caja abierta.
+ * Cambiar en un paso (0070; 0075 «Cambiar artículo»). Por cada par: otra talla del mismo modelo, al
+ * precio pagado y sin diferencia (0072), u otro artículo con talla, al precio de hoy y con descuento
+ * a mano si hace falta. La diferencia se cobra (vale, efectivo, tarjeta o mixto) o se devuelve en el
+ * mismo paso. Siempre con la caja abierta.
  */
 export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompleted, onExchanged }: ExchangeDialogProps) {
   const { activeBusiness } = useBusiness();
@@ -64,11 +71,17 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
   const [sizes, setSizes] = useState<Size[]>([]);
   const [qty, setQty] = useState<Record<string, number>>({});
   const [target, setTarget] = useState<Record<string, string>>({});
+  /** 0075: por cada línea, otra talla del mismo modelo u otro artículo. */
+  const [kind, setKind] = useState<Record<string, 'size' | 'other'>>({});
+  const [pick, setPick] = useState<Record<string, ExchangeChoice>>({});
+  const [disc, setDisc] = useState<Record<string, string>>({});
+  const [catalog, setCatalog] = useState<ProductWithStock[] | null>(null);
+  const onCatalog = useCallback((p: ProductWithStock[] | null) => setCatalog(p), []);
   const [restock, setRestock] = useState(true);
-  const [keepPrice, setKeepPrice] = useState(false);
   const [method, setMethod] = useState<string>('cash');
   const [methodTouched, setMethodTouched] = useState(false);
-  const [cashReceived, setCashReceived] = useState('');
+  const [charge, setCharge] = useState<ExchangeCharge>(NO_CHARGE);
+  const [chargeTouched, setChargeTouched] = useState(false);
   const [sale, setSale] = useState<{ payment_method: string | null; created_at: string } | null>(null);
   const [pays, setPays] = useState<{ method: string; amount: number }[] | null>(null);
   const [days, setDays] = useState(30);
@@ -79,10 +92,14 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
     let cancelled = false;
     setQty({});
     setTarget({});
+    setKind({});
+    setPick({});
+    setDisc({});
+    setCatalog(null);
     setRestock(true);
-    setKeepPrice(false);
     setMethodTouched(false);
-    setCashReceived('');
+    setCharge(NO_CHARGE);
+    setChargeTouched(false);
     setSizes([]);
     setSale(null);
     setPays(null);
@@ -135,19 +152,31 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
   const sizesOf = (productId: string | null) => sortSizes(sizes.filter((s) => s.product_id === productId && s.is_active));
   const sizeById = useMemo(() => new Map(sizes.map((s) => [s.id, s])), [sizes]);
 
+  const kindOf = (l: SaleDetailLine) => kind[l.sale_item_id] ?? (sizesOf(l.product_id).length > 0 ? 'size' : 'other');
+  const euros = (v: string | undefined) => Math.max(Number((v ?? '').replace(',', '.')) || 0, 0);
   const parts = lines
-    .filter((l) => (qty[l.sale_item_id] ?? 0) > 0 && target[l.sale_item_id])
-    .map((l) => ({
-      line: l,
-      saleItemId: l.sale_item_id,
-      qty: qty[l.sale_item_id],
-      variantId: target[l.sale_item_id],
-      newPrice: sizeById.get(target[l.sale_item_id])?.price ?? 0,
-      keepPrice,
-    }));
+    .filter((l) => (qty[l.sale_item_id] ?? 0) > 0)
+    .flatMap((l) => {
+      const q = qty[l.sale_item_id];
+      if (kindOf(l) === 'other') {
+        const p = pick[l.sale_item_id];
+        if (!p) return [];
+        return [{
+          line: l, saleItemId: l.sale_item_id, qty: q, variantId: p.variantId, newPrice: p.price,
+          other: true, discount: euros(disc[l.sale_item_id]), choice: p as ExchangeChoice | null,
+        }];
+      }
+      if (!target[l.sale_item_id]) return [];
+      return [{
+        line: l, saleItemId: l.sale_item_id, qty: q, variantId: target[l.sale_item_id],
+        newPrice: sizeById.get(target[l.sale_item_id])?.price ?? 0, other: false, discount: 0, choice: null as ExchangeChoice | null,
+      }];
+    });
+  const needCatalog = lines.some((l) => (qty[l.sale_item_id] ?? 0) > 0 && kindOf(l) === 'other');
   const totals = exchangeTotals(parts);
   const direction = totals.difference > 0 ? 'charge' : totals.difference < 0 ? 'refund' : null;
-  const methods: readonly string[] = direction === 'charge' ? EXCHANGE_CHARGE_METHODS : EXCHANGE_REFUND_METHODS;
+  const methods: readonly string[] = EXCHANGE_REFUND_METHODS;
+  const plan = exchangeChargePlan(direction === 'charge' ? totals.difference : 0, charge);
   const late = sale ? isLateExchange(sale.created_at, days) : false;
   // Shopify solo reembolsa por los cobros del ticket: devolver la diferencia de otra forma se puede,
   // pero en Shopify constará con la forma del ticket (queda apuntado en la nota del reembolso).
@@ -156,26 +185,31 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
 
   // La forma propuesta para la diferencia: la del ticket, mientras no se cambie a mano.
   useEffect(() => {
-    if (!direction) return;
-    if (methodTouched && methods.includes(method)) return;
-    setMethod(defaultDifferenceMethod(direction, sale?.payment_method, pays));
+    if (direction === 'refund' && !(methodTouched && methods.includes(method))) {
+      setMethod(defaultDifferenceMethod('refund', sale?.payment_method, pays));
+    }
+    if (direction === 'charge' && !chargeTouched) {
+      setCharge((c) => ({ ...c, mode: defaultDifferenceMethod('charge', sale?.payment_method, pays) as ExchangeCharge['mode'] }));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [direction, sale?.payment_method, pays]);
 
   // Una talla sin unidades no se puede elegir. La misma talla solo vale si el par no se repone.
   const problems = parts.flatMap((p) => {
-    const size = sizeById.get(p.variantId);
     const out: string[] = [];
+    if (p.choice) {
+      if (p.choice.stock < p.qty) out.push(`${p.choice.label}: no quedan unidades suficientes.`);
+      if (p.discount > p.qty * p.newPrice) out.push(`${p.choice.label}: el descuento es mayor que su precio.`);
+      return out;
+    }
+    const size = sizeById.get(p.variantId);
     if (p.variantId === p.line.variant_id && restock) out.push(`${p.line.product_name}: es la misma talla. Si el par está defectuoso, desmarca «Vuelve a la tienda».`);
     if (size && size.stock_quantity < p.qty) out.push(`${size.name}: no quedan unidades suficientes.`);
     return out;
   });
-  const cash = Number(cashReceived.replace(',', '.'));
-  const change = direction === 'charge' && method === 'cash' && cashReceived && cash >= totals.difference
-    ? Math.round((cash - totals.difference) * 100) / 100
-    : null;
-  const cashTooLow = direction === 'charge' && method === 'cash' && !!cashReceived && !(cash >= totals.difference);
-  const canSubmit = parts.length > 0 && problems.length === 0 && !cashTooLow && !isSubmitting;
+  // Un artículo sin enlazar con Shopify se puede dar, pero Shopify no lo restará (revisión del 29/12).
+  const unlinked = parts.filter((p) => p.choice && !p.choice.linked).map((p) => p.choice!.label);
+  const canSubmit = parts.length > 0 && problems.length === 0 && !(direction === 'charge' && plan.error) && !isSubmitting;
 
   const handleSubmit = async (opts: { registerReady?: boolean } = {}) => {
     if (!saleId || !canSubmit) return;
@@ -199,21 +233,26 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
       lateAuthorizationId = await authorize('late_exchange', `el cambio de un ticket de más de ${days} días`);
       if (!lateAuthorizationId) return;
     }
+    // 0075: el descuento a mano del artículo nuevo, por encima del máximo de quien atiende, con PIN.
     let priceAuthorizationId: string | null = null;
-    if (totals.kept) {
-      const pct = discountPct(totals.newDiscount, totals.newTotal);
+    if (totals.otherDiscount > 0) {
+      const pct = discountPct(totals.otherDiscount, totals.otherGross - totals.otherDiscount);
       if (!can(pick.seller, 'discount', pct)) {
-        priceAuthorizationId = await authorize('discount', 'dejar la talla nueva al precio pagado', pct);
+        priceAuthorizationId = await authorize('discount', 'el descuento del artículo nuevo', pct);
         if (!priceAuthorizationId) return;
       }
     }
+    const charging = direction === 'charge';
     const result = await createExchange({
       saleId,
-      lines: parts.map((p) => ({ sale_item_id: p.saleItemId, quantity: p.qty, new_variant_id: p.variantId, keep_price: keepPrice })),
+      lines: parts.map((p) => ({ sale_item_id: p.saleItemId, quantity: p.qty, new_variant_id: p.variantId, discount: p.discount })),
       restock,
-      differenceMethod: direction ? method : null,
+      differenceMethod: direction === 'refund' ? method : null,
       expectedDifference: totals.difference,
-      cashReceived: direction === 'charge' && method === 'cash' && cashReceived ? cash : null,
+      voucherCode: charging ? plan.voucherCode : null,
+      voucherAmount: charging && plan.voucherAmount > 0 ? plan.voucherAmount : null,
+      payments: charging ? plan.payments : null,
+      cashReceived: charging ? plan.cashReceived : null,
       sellerSessionId: pick.seller?.sessionId ?? null,
       authorizationId,
       lateAuthorizationId,
@@ -245,15 +284,16 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ArrowLeftRight className="w-5 h-5" />
-              Cambiar talla {saleNumber ? `· ${saleNumber}` : ''}
+              Cambiar {saleNumber ? `· ${saleNumber}` : ''}
             </DialogTitle>
             <DialogDescription>
-              Elige los pares que se cambian y la talla nueva (del mismo modelo). Sale al precio que se pagó, sin
-              diferencia. El stock de las dos tallas se actualiza en PYMOVA, Shopify y Stockagile.
+              Elige los pares que se cambian y, para cada uno, otra talla del mismo modelo (al precio pagado, sin
+              diferencia) u otro artículo (al precio de hoy: la diferencia se cobra o se devuelve ahora). El stock se
+              actualiza en PYMOVA, Shopify y Stockagile.
             </DialogDescription>
           </DialogHeader>
 
@@ -274,8 +314,10 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
                 {lines.map((l) => {
                   const max = remaining(l);
                   const options = sizesOf(l.product_id);
-                  const exchangeable = !!l.variant_id && max > 0 && options.length > 0;
+                  const exchangeable = !!l.variant_id && max > 0;
                   const q = qty[l.sale_item_id] ?? 0;
+                  const k = kindOf(l);
+                  const chosen = pick[l.sale_item_id];
                   return (
                     <div key={l.sale_item_id} className="rounded-lg border p-3 space-y-2">
                       <div className="flex items-center justify-between gap-3">
@@ -303,11 +345,63 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
                           />
                         ) : (
                           <span className="text-xs text-muted-foreground text-right">
-                            {!l.variant_id ? 'Sin tallas' : max <= 0 ? 'Ya devuelto' : 'Sin otras tallas'}
+                            {!l.variant_id ? 'Sin tallas' : 'Ya devuelto'}
                           </span>
                         )}
                       </div>
                       {exchangeable && q > 0 && (
+                        <div className="flex gap-1" role="group" aria-label={`Qué se lleva a cambio de ${l.product_name}`}>
+                          <Button
+                            type="button" size="sm" className="h-7"
+                            variant={k === 'size' ? 'default' : 'outline'}
+                            disabled={options.length === 0}
+                            onClick={() => setKind((prev) => ({ ...prev, [l.sale_item_id]: 'size' }))}
+                          >
+                            Otra talla
+                          </Button>
+                          <Button
+                            type="button" size="sm" className="h-7"
+                            variant={k === 'other' ? 'default' : 'outline'}
+                            onClick={() => setKind((prev) => ({ ...prev, [l.sale_item_id]: 'other' }))}
+                          >
+                            Otro artículo
+                          </Button>
+                        </div>
+                      )}
+                      {exchangeable && q > 0 && k === 'other' && (
+                        chosen ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium">{chosen.label}</span>
+                            <span className="text-xs text-muted-foreground">{eur(chosen.price)}/ud · {chosen.stock} uds</span>
+                            <Button
+                              type="button" size="sm" variant="ghost" className="h-7"
+                              onClick={() => setPick((prev) => { const n = { ...prev }; delete n[l.sale_item_id]; return n; })}
+                            >
+                              Elegir otro
+                            </Button>
+                            <div className="flex items-center gap-1 ml-auto">
+                              <Label htmlFor={`disc-${l.sale_item_id}`} className="text-xs shrink-0">Descuento €</Label>
+                              <Input
+                                id={`disc-${l.sale_item_id}`}
+                                inputMode="decimal"
+                                className="h-8 w-24"
+                                placeholder="0,00"
+                                value={disc[l.sale_item_id] ?? ''}
+                                onChange={(e) => setDisc((prev) => ({ ...prev, [l.sale_item_id]: e.target.value }))}
+                              />
+                            </div>
+                            <span className="text-xs text-muted-foreground w-full">devuelve {eur(exchangeCredit(l, q))}</span>
+                          </div>
+                        ) : (
+                          <ExchangeItemPicker
+                            products={catalog}
+                            qty={q}
+                            excludeProductId={l.product_id}
+                            onPick={(c) => setPick((prev) => ({ ...prev, [l.sale_item_id]: c }))}
+                          />
+                        )
+                      )}
+                      {exchangeable && q > 0 && k === 'size' && (
                         <div className="flex items-center gap-2">
                           <Label className="text-sm shrink-0">Talla nueva</Label>
                           <Select
@@ -346,13 +440,17 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
                   <Checkbox checked={restock} onCheckedChange={(v) => setRestock(v === true)} />
                   El par devuelto vuelve a la tienda (se repone el stock)
                 </label>
-                {totals.dearer && (
-                  <label className="flex items-center gap-2 text-sm">
-                    <Checkbox checked={keepPrice} onCheckedChange={(v) => setKeepPrice(v === true)} />
-                    Mantener el precio pagado (la talla nueva cuesta más; puede pedir el PIN de un encargado)
-                  </label>
-                )}
               </div>
+
+              {unlinked.length > 0 && (
+                <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {unlinked.join(', ')} no {unlinked.length > 1 ? 'están enlazados' : 'está enlazado'} con Shopify: Shopify no
+                    restará {unlinked.length > 1 ? 'esos artículos' : 'ese artículo'}. Se puede seguir.
+                  </span>
+                </div>
+              )}
 
               {problems.length > 0 && (
                 <ul className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive space-y-1">
@@ -362,17 +460,32 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
 
               <div className="rounded-lg bg-muted px-4 py-3 space-y-1 text-sm">
                 <div className="flex justify-between"><span className="text-muted-foreground">Valor devuelto</span><span>{eur(totals.oldTotal)}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Talla nueva (al precio pagado)</span><span>{eur(totals.newTotal)}</span></div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{totals.anyOther ? 'Artículo nuevo' : 'Talla nueva (al precio pagado)'}</span>
+                  <span>{eur(totals.newTotal)}</span>
+                </div>
+                {totals.otherDiscount > 0 && (
+                  <div className="flex justify-between text-xs text-muted-foreground"><span>Descuento a mano incluido</span><span>{eur(totals.otherDiscount)}</span></div>
+                )}
                 <div className="flex justify-between text-base font-semibold pt-1">
                   <span>{direction === 'charge' ? 'A pagar' : direction === 'refund' ? 'A devolver' : 'Diferencia'}</span>
                   <span>{direction ? eur(Math.abs(totals.difference)) : 'Sin diferencia'}</span>
                 </div>
               </div>
 
-              {direction && (
+              {direction === 'charge' && (
+                <ExchangeChargeFields
+                  due={totals.difference}
+                  charge={charge}
+                  plan={plan}
+                  onChange={(c) => { setCharge(c); setChargeTouched(true); }}
+                />
+              )}
+
+              {direction === 'refund' && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-2">
-                    <Label htmlFor="exchange-method">{direction === 'charge' ? 'Cobrar con' : 'Devolver con'}</Label>
+                    <Label htmlFor="exchange-method">Devolver con</Label>
                     <Select value={method} onValueChange={(v) => { setMethod(v); setMethodTouched(true); }}>
                       <SelectTrigger id="exchange-method"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -386,20 +499,6 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
                       </p>
                     )}
                   </div>
-                  {direction === 'charge' && method === 'cash' && (
-                    <div className="space-y-2">
-                      <Label htmlFor="exchange-cash">Entregado (opcional)</Label>
-                      <Input
-                        id="exchange-cash"
-                        inputMode="decimal"
-                        value={cashReceived}
-                        onChange={(e) => setCashReceived(e.target.value)}
-                        placeholder={totals.difference.toFixed(2)}
-                      />
-                      {change != null && <p className="text-xs text-muted-foreground">Cambio: {eur(change)}</p>}
-                      {cashTooLow && <p className="text-xs text-destructive">Es menos que la diferencia.</p>}
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -429,12 +528,13 @@ export function ExchangeDialog({ open, onOpenChange, saleId, saleNumber, onCompl
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {open && needCatalog && <ExchangeCatalogLoader onLoaded={onCatalog} />}
       <OpenRegisterDialog
         open={openAsk}
         onOpenChange={setOpenAsk}
         lastKeep={suggestedOpening(registerHistory[0])}
         isWorking={registerWorking}
-        description="Un cambio de talla necesita la caja abierta. El cambio sigue donde estaba."
+        description="Un cambio necesita la caja abierta. El cambio sigue donde estaba."
         confirmLabel={parts.length > 0 ? 'Abrir caja y hacer el cambio' : 'Abrir caja'}
         onConfirm={(amount) => void openRegisterAndExchange(amount)}
       />

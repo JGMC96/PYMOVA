@@ -75,6 +75,8 @@ export interface TicketExchange {
   difference: number;
   /** Forma en que se cobra o se devuelve la diferencia. */
   differenceMethod?: string | null;
+  /** 0075: la diferencia cobrada con más de una forma (vale, efectivo, tarjeta), con su importe. */
+  differencePayments?: { method: string; amount: number }[] | null;
   /** 0073: el par devuelto venía de este pedido web (#1T…): lo pagado está en la web. */
   webOrder?: string | null;
 }
@@ -245,13 +247,15 @@ function renderExchangeBody(biz: TicketBusiness, doc: TicketDoc): string {
   ${doc.lines.map((l) => itemRow(l, 1)).join('')}
   <div class="row"><span>Base imponible</span><span>${eur(base)}</span></div>
   <div class="row"><span>IVA ${doc.taxRate}%</span><span>${eur(tax)}</span></div>
-  <div class="row bold"><span>Total talla nueva</span><span>${eur(doc.total)}</span></div>
+  <div class="row bold"><span>Total artículo nuevo</span><span>${eur(doc.total)}</span></div>
   <div class="row xl bold total"><span>${diffLabel}</span><span>${diff === 0 ? '' : eur(Math.abs(diff))}</span></div>
-  ${diff !== 0 && method ? `<div class="row"><span>${diff > 0 ? 'Pago' : 'Reembolso'}</span><span>${esc(method)}</span></div>` : ''}
+  ${diff > 0 && (ex.differencePayments?.length ?? 0) > 1
+    ? ex.differencePayments!.map((p) => `<div class="row"><span>Pago ${esc((paymentLabels[p.method] ?? p.method).toLowerCase())}</span><span>${eur(p.amount)}</span></div>`).join('')
+    : diff !== 0 && method ? `<div class="row"><span>${diff > 0 ? 'Pago' : 'Reembolso'}</span><span>${esc(method)}</span></div>` : ''}
   ${doc.cashReceived != null ? `<div class="row"><span>Entregado</span><span>${eur(doc.cashReceived)}</span></div>` : ''}
   ${doc.change != null && doc.change > 0 ? `<div class="row"><span>Cambio</span><span>${eur(doc.change)}</span></div>` : ''}
   <div class="muted small">IVA incluido</div>
-  ${ex.webOrder ? `<div class="small sp">Pagado en el pedido web ${esc(ex.webOrder)}: se puede volver a cambiar de talla; el dinero solo se devuelve en la web.</div>` : ''}
+  ${ex.webOrder ? `<div class="small sp">Pagado en el pedido web ${esc(ex.webOrder)}: se puede volver a cambiar; el dinero solo se devuelve en la web.</div>` : ''}
   ${doc.voucherIssued ? voucherBlock(doc.voucherIssued) : ''}
   <hr/>
   ${ticketBarcode(doc.number)}

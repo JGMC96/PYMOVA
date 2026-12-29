@@ -1,6 +1,7 @@
-// Cambiar talla de un pedido web desde el TPV (0073): buscar el pedido, leerlo en Shopify en ese
-// momento (shopify-web-order «read») y hacer el cambio («save», que llama a create_web_size_exchange
-// con la cuenta de la dependienta). El pedido web no se reembolsa.
+// Cambiar un pedido web desde el TPV (0073; 0075 «Cambiar artículo»): buscar el pedido, leerlo en
+// Shopify en ese momento (shopify-web-order «read») y hacer el cambio («save», que llama a
+// create_web_exchange con la cuenta de la dependienta). El pedido web no se reembolsa; si el
+// artículo nuevo cuesta más, la diferencia se cobra en caja.
 import { useCallback, useState } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
@@ -70,10 +71,16 @@ export function useWebSizeExchange() {
 
   const createExchange = useCallback(async (params: {
     orderId: string;
-    lines: { line_gid: string; quantity: number; new_variant_id: string }[];
+    lines: { line_gid: string; quantity: number; new_variant_id: string; discount?: number }[];
+    expectedDifference?: number | null;
+    voucherCode?: string | null;
+    voucherAmount?: number | null;
+    payments?: { method: string; amount: number }[] | null;
+    cashReceived?: number | null;
     sellerSessionId?: string | null;
     authorizationId?: string | null;
     lateAuthorizationId?: string | null;
+    priceAuthorizationId?: string | null;
   }): Promise<{ saleId: string; saleNumber: string; returnNumber: string } | null> => {
     const bizId = activeBusiness?.id;
     if (!bizId) {
@@ -87,9 +94,15 @@ export function useWebSizeExchange() {
         action: 'save',
         order_id: params.orderId,
         lines: params.lines,
+        expected_difference: params.expectedDifference ?? null,
+        voucher_code: params.voucherCode ?? null,
+        voucher_amount: params.voucherAmount ?? null,
+        payments: params.payments?.length ? params.payments : null,
+        cash_received: params.cashReceived ?? null,
         seller_session_id: params.sellerSessionId ?? null,
         authorization_id: params.authorizationId ?? null,
         late_authorization_id: params.lateAuthorizationId ?? null,
+        price_authorization_id: params.priceAuthorizationId ?? null,
       },
     });
     setIsSubmitting(false);
@@ -99,7 +112,7 @@ export function useWebSizeExchange() {
     }
     const row = (data as { result?: { sale_id: string; sale_number: string; return_number: string } | null })?.result;
     if (!row?.sale_id) return null;
-    // Primero el stock de las dos tallas; después el pedido de 0 € y la nota del pedido web.
+    // Primero el stock de los dos artículos; después el pedido nuevo y la nota del pedido web.
     void pushShopifyStock(bizId).then(() => pushShopifyPosOrders(bizId));
     void pushStockagileMoves(bizId);
     toast.success(`Cambio hecho: ${row.sale_number}`);

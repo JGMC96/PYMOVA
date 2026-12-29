@@ -3,8 +3,9 @@
 // · «read»: lee el pedido en Shopify en ese momento (líneas, lo que queda por reembolsar, lo que
 //   falta por entregar, reembolsos, IVA) y guarda una foto de 2 minutos en online_order_line_refs
 //   con el service role. Devuelve al TPV solo las líneas, lo pagado y el nombre del cliente.
-// · «save»: vuelve a leer y guardar la foto y llama a create_web_size_exchange con la cuenta de la
-//   dependienta (la RPC comprueba el negocio, el PIN, la caja y cada id).
+// · «save»: vuelve a leer y guardar la foto y llama a create_web_exchange (0075: otra talla u otro
+//   artículo, con la diferencia cobrada en caja) con la cuenta de la dependienta (la RPC comprueba
+//   el negocio, el PIN, la caja, cada id, el vale y los cobros).
 // · Verifica el JWT con auth.getUser() y la pertenencia con is_member_of_business usando el cliente
 //   del usuario; el service role solo después y siempre filtrando por business_id.
 // · El pedido web no se reembolsa ni cambia de total: eso lo hace shopify-pos-order con una nota.
@@ -144,6 +145,9 @@ async function refresh(admin: SupabaseClient, businessId: string, orderId: strin
         exchanged: done,
         available,
         unit_paid: l.paid_quantity > 0 ? Math.round((l.paid_total / l.paid_quantity) * 100) / 100 : 0,
+        // 0075: para calcular en el TPV lo mismo que la RPC (la diferencia que se cobra).
+        paid_total: l.paid_total,
+        paid_quantity: l.paid_quantity,
         variant_id: ref?.variant_id ?? null,
         product_id: ref?.product_id ?? null,
         blocked_reason: l.blocked_reason
@@ -182,23 +186,34 @@ Deno.serve(async (req) => {
     if (action === 'save') {
       const lines = Array.isArray(body.lines) ? body.lines : [];
       if (lines.length === 0 || lines.length > 50) return json({ error: 'Elige qué pares se cambian' }, 400);
-      const clean: { line_gid: string; quantity: number; new_variant_id: string }[] = lines.map((l: Record<string, unknown>) => ({
+      const clean: { line_gid: string; quantity: number; new_variant_id: string; discount: number }[] = lines.map((l: Record<string, unknown>) => ({
         line_gid: String(l.line_gid ?? ''),
         quantity: Number(l.quantity),
         new_variant_id: String(l.new_variant_id ?? ''),
+        discount: Number(l.discount ?? 0),
       }));
-      if (clean.some((l) => !l.line_gid.startsWith('gid://shopify/LineItem/') || !Number.isInteger(l.quantity) || l.quantity <= 0 || !isUuid(l.new_variant_id))) {
+      if (clean.some((l) => !l.line_gid.startsWith('gid://shopify/LineItem/') || !Number.isInteger(l.quantity) || l.quantity <= 0 || !isUuid(l.new_variant_id) || !Number.isFinite(l.discount) || l.discount < 0)) {
         return json({ error: 'Datos del cambio no válidos' }, 400);
       }
+      const money = (v: unknown) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+      const payments = Array.isArray(body.payments)
+        ? body.payments.slice(0, 5).map((p: Record<string, unknown>) => ({ method: String(p.method ?? ''), amount: Number(p.amount) }))
+        : null;
       // Foto nueva justo antes de guardar: si en la web se ha devuelto algo, la RPC lo rechaza.
       await refresh(admin, businessId, orderId);
-      const { data, error } = await userClient.rpc('create_web_size_exchange', {
+      const { data, error } = await userClient.rpc('create_web_exchange', {
         _business_id: businessId,
         _order_id: orderId,
         _lines: clean,
+        _expected_difference: money(body.expected_difference),
+        _voucher_code: typeof body.voucher_code === 'string' && body.voucher_code.trim() ? body.voucher_code.trim().slice(0, 64) : null,
+        _voucher_amount: money(body.voucher_amount),
+        _payments: payments?.length ? payments : null,
+        _cash_received: money(body.cash_received),
         _seller_session_id: isUuid(body.seller_session_id) ? body.seller_session_id : null,
         _authorization_id: isUuid(body.authorization_id) ? body.authorization_id : null,
         _late_authorization_id: isUuid(body.late_authorization_id) ? body.late_authorization_id : null,
+        _price_authorization_id: isUuid(body.price_authorization_id) ? body.price_authorization_id : null,
         _reason: typeof body.reason === 'string' ? body.reason.slice(0, 500) : null,
       });
       if (error) return json({ error: error.message, code: error.code }, error.code === '42501' ? 403 : 400);

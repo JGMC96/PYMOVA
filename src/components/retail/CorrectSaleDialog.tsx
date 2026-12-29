@@ -250,7 +250,7 @@ export function CorrectSaleDialog({ sale, invoiced, onClose, onCorrected, onRepr
                 {onExchange && (
                   <Button size="sm" variant="outline" onClick={onExchange} disabled={invoiced}>
                     <ArrowLeftRight className="w-4 h-4 mr-2" />
-                    Cambiar talla
+                    Cambiar
                   </Button>
                 )}
               </div>

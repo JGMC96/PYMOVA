@@ -7,7 +7,7 @@ import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { getShopDomain, serviceClient, shopifyGraphql, ShopifyError } from '../_shared/shopify-client.ts';
 import { storeBusinessIds, storeConnection } from '../_shared/shopify-connection.ts';
 import {
-  EXCHANGE_TAG, exchangePartsMatch, findRefundLine, isWebPaidAllocation, planExchangeRefundTransactions, planRefundTransactions, posRefundInput,
+  EXCHANGE_TAG, exchangePartsMatch, findRefundLine, moneyAllocation, planExchangeRefundTransactions, planRefundTransactions, posRefundInput,
   refundAmountForReturn, shopifyTag, type ExchangeAllocationEntry, type ShopifyOrderTransaction,
 } from '../_shared/shopify-core.ts';
 import { sellerFirstName } from '../_shared/seller-name.ts';
@@ -175,19 +175,17 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
       const preferred = REFUND_GATEWAY[ret.refund_method ?? ''] ?? null;
       let plan: { parentId: string; gateway: string; amount: number }[] = [];
       let paymentCorrectedAt: string | null = null;
-      if (amount > 0 && isWebPaidAllocation(ret.exchange_allocation)) {
-        // 0073: la venta la pagó un pedido web y su pedido de Shopify es de 0 €: el reembolso
-        // devuelve las líneas sin dinero (solo se puede volver a cambiar de talla).
-        if (!exchangePartsMatch(ret.exchange_allocation, amount)) {
-          throw new IntegrityError(`El reparto guardado del cambio no suma el importe de la devolución (${amount.toFixed(2)} €)`);
-        }
-        plan = [];
-      } else if (amount > 0 && ret.exchange_allocation?.length) {
+      // 0073 y 0075: lo pagado en la web (web_order) no se reembolsa aquí: el pedido de la venta
+      // lo llevó como descuento. Solo se reembolsa la parte cobrada con dinero; si no hay, el
+      // reembolso devuelve las líneas sin dinero (solo se puede volver a cambiar).
+      const moneyParts = moneyAllocation(ret.exchange_allocation);
+      const moneyAmount = Math.round(moneyParts.reduce((sum, e) => sum + Number(e.amount), 0) * 100) / 100;
+      if (amount > 0 && ret.exchange_allocation?.length) {
         if (!exchangePartsMatch(ret.exchange_allocation, amount)) {
           throw new IntegrityError(`El reparto guardado del cambio no suma el importe de la devolución (${amount.toFixed(2)} €)`);
         }
         try {
-          plan = planExchangeRefundTransactions(data.order.transactions, ret.exchange_allocation);
+          plan = moneyParts.length ? planExchangeRefundTransactions(data.order.transactions, moneyParts) : [];
         } catch (planError) {
           const { data: corrections, error: correctionsError } = await admin
             .from('sale_corrections')
@@ -202,7 +200,7 @@ async function processBusiness(admin: SupabaseClient, businessId: string): Promi
             throw new IntegrityError(planError instanceof Error ? planError.message : 'El reparto del cambio no cabe en el pedido');
           }
           paymentCorrectedAt = corrected.created_at;
-          plan = planRefundTransactions(data.order.transactions, amount, preferred);
+          plan = planRefundTransactions(data.order.transactions, moneyAmount, preferred);
         }
       } else if (amount > 0) {
         plan = planRefundTransactions(data.order.transactions, amount, preferred);
