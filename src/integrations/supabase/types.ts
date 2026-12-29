@@ -5223,6 +5223,32 @@ export type Database = {
         }
         Returns: string
       }
+      create_exchange: {
+        Args: {
+          _authorization_id?: string
+          _business_id: string
+          _cash_received?: number
+          _difference_method?: string
+          _expected_difference?: number
+          _late_authorization_id?: string
+          _lines: Json
+          _payments?: Json
+          _price_authorization_id?: string
+          _reason?: string
+          _restock?: boolean
+          _sale_id: string
+          _seller_session_id?: string
+          _voucher_amount?: number
+          _voucher_code?: string
+        }
+        Returns: {
+          difference: number
+          return_id: string
+          return_number: string
+          sale_id: string
+          sale_number: string
+        }[]
+      }
       create_invoice_from_sale: {
         Args: {
           _business_id: string
@@ -5378,6 +5404,30 @@ export type Database = {
           return_number: string
         }[]
       }
+      create_web_exchange: {
+        Args: {
+          _authorization_id?: string
+          _business_id: string
+          _cash_received?: number
+          _expected_difference?: number
+          _late_authorization_id?: string
+          _lines: Json
+          _order_id: string
+          _payments?: Json
+          _price_authorization_id?: string
+          _reason?: string
+          _seller_session_id?: string
+          _voucher_amount?: number
+          _voucher_code?: string
+        }
+        Returns: {
+          difference: number
+          return_id: string
+          return_number: string
+          sale_id: string
+          sale_number: string
+        }[]
+      }
       create_web_size_exchange: {
         Args: {
           _authorization_id?: string
@@ -5449,6 +5499,17 @@ export type Database = {
         Returns: Json
       }
       exchange_plan_cap: { Args: { _plan: Json }; Returns: Json }
+      exchange_price_line: {
+        Args: {
+          _business_id: string
+          _credit: number
+          _discount: number
+          _new_vid: string
+          _old_product: string
+          _qty: number
+        }
+        Returns: Json
+      }
       exchange_split: {
         Args: { _amount: number; _cap: Json; _preferred: string }
         Returns: Json
@@ -5946,6 +6007,17 @@ export type Database = {
         Returns: string
       }
       owned_business_count: { Args: { _user_id: string }; Returns: number }
+      pos_check_payments: {
+        Args: {
+          _business_id: string
+          _cash_received: number
+          _due: number
+          _payments: Json
+          _voucher_amount: number
+          _voucher_code: string
+        }
+        Returns: Json
+      }
       pos_client_actor: {
         Args: { _business_id: string; _seller_session_id: string }
         Returns: string
@@ -5968,6 +6040,15 @@ export type Database = {
         }[]
       }
       pos_normalize_email: { Args: { _email: string }; Returns: string }
+      pos_record_payments: {
+        Args: {
+          _business_id: string
+          _check: Json
+          _sale_id: string
+          _seller: string
+        }
+        Returns: undefined
+      }
       pos_search_clients: {
         Args: { _business_id: string; _limit?: number; _query: string }
         Returns: {

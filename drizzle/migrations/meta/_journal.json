@@ -526,6 +526,13 @@
       "when": 1798557736667,
       "tag": "0074_acceso_solo_marketing",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1798558146109,
+      "tag": "0075_cambiar_articulo",
+      "breakpoints": true
     }
   ]
 }
