@@ -83,7 +83,9 @@ export function useHrEmployees() {
         .from('business_members')
         .select('user_id')
         .eq('business_id', activeBusinessId)
-        .eq('is_active', true);
+        .eq('is_active', true)
+        // Quien solo tiene Marketing no ficha (0074).
+        .eq('access_scope' as never, 'full' as never);
       if (!members?.length) return;
       const existing = new Set(employees.map((e) => e.user_id));
       const toInsert = members

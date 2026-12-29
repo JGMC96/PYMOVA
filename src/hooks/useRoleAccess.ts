@@ -10,7 +10,10 @@ const ROLE_HIERARCHY: Record<AppRole, number> = {
 export function useRoleAccess(minRole: AppRole) {
   const { userRole, activeBusiness } = useBusiness();
   
-  const hasAccess = userRole 
+  // Invitado solo a Marketing (0074): su rol es «staff», pero no entra en nada más.
+  const marketingOnly = activeBusiness?.access_scope === 'marketing';
+
+  const hasAccess = userRole && !marketingOnly
     ? ROLE_HIERARCHY[userRole] >= ROLE_HIERARCHY[minRole]
     : false;
   
@@ -22,6 +25,7 @@ export function useRoleAccess(minRole: AppRole) {
     userRole,
     isOwner: userRole === 'owner',
     isAdmin: userRole === 'admin' || userRole === 'owner',
-    isStaff: userRole !== null,
+    isStaff: userRole !== null && !marketingOnly,
+    marketingOnly,
   };
 }

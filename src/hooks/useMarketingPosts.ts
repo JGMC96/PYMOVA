@@ -121,7 +121,7 @@ export function useMarketingPosts(): UseMarketingPostsReturn {
     runFetch(newRequestId);
   }, [runFetch]);
 
-  // Fetch team members (active members of the business + their profile name)
+  // Nombres del equipo para asignar. Por RPC (0074): quien solo tiene Marketing no lee a los miembros.
   useEffect(() => {
     if (!activeBusinessId) {
       setTeamMembers([]);
@@ -129,34 +129,12 @@ export function useMarketingPosts(): UseMarketingPostsReturn {
     }
     let cancelled = false;
     (async () => {
-      const { data: members, error: err } = await supabase
-        .from('business_members')
-        .select('user_id')
-        .eq('business_id', activeBusinessId)
-        .eq('is_active', true);
-
+      const { data, error: err } = await supabase.rpc('get_marketing_team' as never, {
+        _business_id: activeBusinessId,
+      } as never);
       if (cancelled) return;
-      if (err || !members?.length) {
-        if (err) console.error('Error fetching team members:', err);
-        setTeamMembers([]);
-        return;
-      }
-
-      const userIds = members.map((m) => m.user_id as string);
-      const { data: profiles, error: pErr } = await supabase
-        .from('profiles')
-        .select('id, full_name')
-        .in('id', userIds);
-
-      if (cancelled) return;
-      if (pErr) {
-        console.error('Error fetching profiles:', pErr);
-        setTeamMembers(userIds.map((id) => ({ user_id: id, full_name: null })));
-        return;
-      }
-
-      const byId = new Map((profiles || []).map((p) => [p.id as string, p.full_name as string | null]));
-      setTeamMembers(userIds.map((id) => ({ user_id: id, full_name: byId.get(id) ?? null })));
+      if (err) console.error('Error fetching team members:', err);
+      setTeamMembers((data ?? []) as TeamMember[]);
     })();
     return () => {
       cancelled = true;

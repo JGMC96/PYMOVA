@@ -20,10 +20,10 @@ export const DashboardSidebar = ({ isOpen, onToggle }: DashboardSidebarProps) =>
   const location = useLocation();
   const { enabledModules, activeBusiness } = useBusiness();
   const { isSuperAdmin } = useSuperAdmin();
-  const { isAdmin } = useRoleAccess("admin");
+  const { isAdmin, marketingOnly } = useRoleAccess("admin");
   const { canAdjustStock } = useMyPermissions();
   const { canSeeSales } = useCanSeeSales();
-  const sections = visibleMenu(MENU_SECTIONS, { enabledModules, isAdmin, canSeeSales, canAdjustStock });
+  const sections = visibleMenu(MENU_SECTIONS, { enabledModules, isAdmin, canSeeSales, canAdjustStock, marketingOnly });
 
   return (
     <motion.aside

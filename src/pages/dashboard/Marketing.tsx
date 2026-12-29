@@ -33,7 +33,9 @@ export default function Marketing() {
   const { campaigns, goals, saveCampaign, deleteCampaign, addKeyDates, saveGoal, deleteGoal } =
     useMarketingCampaigns();
   const { tasks, saveTask, deleteTask, setDone } = useMarketingTasks();
-  const { isAdmin } = useRoleAccess('admin');
+  const { isAdmin, marketingOnly } = useRoleAccess('admin');
+  // Gestiona Marketing: administradores y quien está invitado solo a este módulo (0074).
+  const canManage = isAdmin || !!marketingOnly;
   const { user } = useBusiness();
   const userId = user?.id ?? null;
 
@@ -61,7 +63,7 @@ export default function Marketing() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleNew = (date?: Date) => {
-    if (!isAdmin) return;
+    if (!canManage) return;
     setEditingPost(null);
     setDefaultDate(date ?? null);
     setDialogOpen(true);
@@ -82,7 +84,7 @@ export default function Marketing() {
   };
 
   const ownIdea = !!editingPost && editingPost.status === 'idea' && editingPost.created_by === userId;
-  const ideaOnly = !isAdmin && (editingPost ? ownIdea : true);
+  const ideaOnly = !canManage && (editingPost ? ownIdea : true);
 
   const handleSubmit = async (data: Parameters<typeof createPost>[0]) => {
     setIsSubmitting(true);
@@ -101,7 +103,7 @@ export default function Marketing() {
           filters={filters}
           onFiltersChange={setFilters}
           onNewPost={() => handleNew()}
-          canEdit={isAdmin}
+          canEdit={canManage}
           teamMembers={teamMembers}
         />
 
@@ -130,7 +132,7 @@ export default function Marketing() {
               onSelectPost={handleSelect}
               onSelectCampaign={setOpenCampaign}
               onSelectDay={handleNew}
-              canEdit={isAdmin}
+              canEdit={canManage}
             />
           </TabsContent>
           <TabsContent value="list" className="mt-4">
@@ -139,7 +141,7 @@ export default function Marketing() {
               isLoading={isLoading}
               teamMembers={teamMembers}
               onSelect={handleSelect}
-              canEdit={isAdmin}
+              canEdit={canManage}
             />
           </TabsContent>
           <TabsContent value="ideas" className="mt-4">
@@ -157,7 +159,7 @@ export default function Marketing() {
               teamMembers={teamMembers}
               campaigns={campaigns}
               currentUserId={userId}
-              isAdmin={isAdmin}
+              isAdmin={canManage}
               onNew={() => setOpenTask('new')}
               onSelect={setOpenTask}
               onToggle={setDone}
@@ -168,7 +170,7 @@ export default function Marketing() {
               campaigns={campaigns}
               goals={goals}
               posts={posts}
-              canEdit={isAdmin}
+              canEdit={canManage}
               onNewCampaign={() => setOpenCampaign('new')}
               onSelectCampaign={setOpenCampaign}
               onAddKeyDates={addKeyDates}
@@ -186,9 +188,9 @@ export default function Marketing() {
           teamMembers={teamMembers}
           campaigns={campaigns}
           onSubmit={handleSubmit}
-          onDelete={isAdmin || ownIdea ? deletePost : undefined}
+          onDelete={canManage || ownIdea ? deletePost : undefined}
           isSubmitting={isSubmitting}
-          readOnly={!isAdmin && !ideaOnly}
+          readOnly={!canManage && !ideaOnly}
           ideaOnly={ideaOnly}
         />
 
@@ -198,8 +200,8 @@ export default function Marketing() {
           campaign={editingCampaign}
           postCount={editingCampaign ? posts.filter((p) => p.campaign_id === editingCampaign.id).length : 0}
           onSubmit={(data) => saveCampaign(data, editingCampaign?.id)}
-          onDelete={isAdmin ? handleDeleteCampaign : undefined}
-          readOnly={!isAdmin}
+          onDelete={canManage ? handleDeleteCampaign : undefined}
+          readOnly={!canManage}
         />
 
         <GoalFormDialog
@@ -208,8 +210,8 @@ export default function Marketing() {
           goal={editingGoal}
           campaigns={campaigns}
           onSubmit={(data) => saveGoal(data, editingGoal?.id)}
-          onDelete={isAdmin ? deleteGoal : undefined}
-          readOnly={!isAdmin}
+          onDelete={canManage ? deleteGoal : undefined}
+          readOnly={!canManage}
         />
 
         <TaskFormDialog
@@ -220,8 +222,8 @@ export default function Marketing() {
           campaigns={campaigns}
           posts={posts}
           onSubmit={(data) => saveTask(data, editingTask?.id)}
-          onDelete={isAdmin ? deleteTask : undefined}
-          readOnly={!isAdmin}
+          onDelete={canManage ? deleteTask : undefined}
+          readOnly={!canManage}
         />
       </div>
     </RequireModule>
