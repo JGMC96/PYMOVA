@@ -9,6 +9,8 @@ export interface SizeExchangeLine {
   quantity: number;
   new_variant_id: string;
   keep_price?: boolean;
+  /** 0075: descuento a mano de la línea, en euros (solo con otro artículo). */
+  discount?: number;
 }
 
 export interface SizeExchangeResult {
@@ -19,7 +21,10 @@ export interface SizeExchangeResult {
   difference: number;
 }
 
-/** Cambio de talla en un paso (0070): devolución del par viejo y venta del nuevo, en una transacción. */
+/**
+ * Cambio en un paso (0070; 0075 «Cambiar artículo»): devolución del par viejo y venta del nuevo, en
+ * una transacción, con la diferencia cobrada (vale, efectivo, tarjeta) o devuelta.
+ */
 export function useSizeExchange() {
   const { activeBusiness } = useBusiness();
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -29,8 +34,13 @@ export function useSizeExchange() {
       saleId: string;
       lines: SizeExchangeLine[];
       restock: boolean;
+      /** Cómo se devuelve la diferencia, si el artículo nuevo cuesta menos. */
       differenceMethod: string | null;
       expectedDifference: number;
+      /** Cobro de la diferencia, si cuesta más (0075). */
+      voucherCode?: string | null;
+      voucherAmount?: number | null;
+      payments?: { method: string; amount: number }[] | null;
       cashReceived?: number | null;
       sellerSessionId?: string | null;
       authorizationId?: string | null;
@@ -49,14 +59,19 @@ export function useSizeExchange() {
         return null;
       }
       setIsSubmitting(true);
-      // RPC nueva de la 0070: `as never` hasta que se regenere types.ts.
-      const { data, error } = await supabase.rpc('create_size_exchange' as never, {
+      // RPC nueva de la 0075: `as never` hasta que se regenere types.ts.
+      const { data, error } = await supabase.rpc('create_exchange' as never, {
         _business_id: bizId,
         _sale_id: params.saleId,
-        _lines: lines,
+        _lines: lines.map((l) => ({
+          sale_item_id: l.sale_item_id, quantity: l.quantity, new_variant_id: l.new_variant_id, discount: l.discount ?? 0,
+        })),
         _restock: params.restock,
         _difference_method: params.differenceMethod,
         _expected_difference: params.expectedDifference,
+        _voucher_code: params.voucherCode ?? null,
+        _voucher_amount: params.voucherAmount ?? null,
+        _payments: params.payments?.length ? params.payments : null,
         _cash_received: params.cashReceived ?? null,
         _seller_session_id: params.sellerSessionId ?? null,
         _authorization_id: params.authorizationId ?? null,
@@ -66,7 +81,7 @@ export function useSizeExchange() {
       } as never);
       setIsSubmitting(false);
       if (error) {
-        console.error('Error en el cambio de talla:', error);
+        console.error('Error en el cambio:', error);
         toast.error(error.message || 'No se pudo hacer el cambio');
         return null;
       }

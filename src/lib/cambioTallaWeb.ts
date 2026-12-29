@@ -10,6 +10,9 @@ export interface WebOrderLine {
   exchanged: number;
   available: number;
   unit_paid: number;
+  /** 0075: lo pagado por la línea y las unidades pagadas (como la RPC). Faltan si la función es anterior. */
+  paid_total?: number;
+  paid_quantity?: number;
   variant_id: string | null;
   product_id: string | null;
   blocked_reason: string | null;
@@ -37,4 +40,15 @@ export function webOrderNumberCandidates(query: string): string[] {
 /** Lo que vale el cambio en pantalla: lo pagado por cada par elegido (la RPC redondea por línea). */
 export function webExchangeTotal(parts: { unitPaid: number; qty: number }[]): number {
   return Math.round(parts.reduce((sum, p) => sum + Math.round(p.unitPaid * p.qty * 100), 0)) / 100;
+}
+
+/**
+ * 0075: lo que vale en el cambio cada par devuelto, igual que create_web_exchange: lo pagado por
+ * unidad, redondeado por línea según los ya cambiados.
+ */
+export function webExchangeCredit(line: WebOrderLine, qty: number): number {
+  if (qty <= 0) return 0;
+  const unit = line.paid_quantity && line.paid_quantity > 0 ? Number(line.paid_total ?? 0) / line.paid_quantity : line.unit_paid;
+  const r = (n: number) => Math.round(n * 100) / 100;
+  return r(r((line.exchanged + qty) * unit) - r(line.exchanged * unit));
 }

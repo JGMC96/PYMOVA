@@ -1225,10 +1225,15 @@ export function exchangeSaleTransactions(
 /**
  * ¿Suman las partes de un cambio el importe esperado (con 1 céntimo de margen)? Si no, el pedido
  * nuevo quedaría pagado a medias o el reembolso no cuadraría: mejor parar con un error claro
- * (revisión de Shopify de la #118).
+ * (revisión de Shopify de la #118). Lo pagado con vale (0075) va en la venta, no en sus pagos:
+ * se suma aparte con `voucherAmount`.
  */
-export function exchangePartsMatch(parts: { amount: number | string }[] | null | undefined, expected: number): boolean {
-  const total = (parts ?? []).reduce((sum, p) => sum + cents(p.amount), 0);
+export function exchangePartsMatch(
+  parts: { amount: number | string }[] | null | undefined,
+  expected: number,
+  voucherAmount: number | string = 0,
+): boolean {
+  const total = (parts ?? []).reduce((sum, p) => sum + cents(p.amount), 0) + Math.max(cents(voucherAmount), 0);
   return Math.abs(total - cents(expected)) <= 1;
 }
 
@@ -1521,6 +1526,79 @@ export function webExchangeOrderDiscount(
   return { itemPercentageDiscountCode: { code: webExchangeDiscountTitle(orderNumber), percentage: 100 } };
 }
 
+// ── «Cambiar artículo» (0075): parte pagada en la web y parte cobrada en caja ────────────────
+
+/**
+ * Lo pagado en la web dentro del reparto de un cambio, en euros. Un reparto puede mezclar la web
+ * con la caja: un cambio web en el que se cobró una diferencia, o el par que sale de volver a
+ * cambiarlo (revisión de Shopify, 29/12, punto 2.1).
+ */
+export function webOrderPart(allocation: ExchangeAllocationEntry[] | null | undefined): number {
+  return (allocation ?? [])
+    .filter((e) => e.method === WEB_ORDER_METHOD)
+    .reduce((sum, e) => sum + Math.max(cents(e.amount), 0), 0) / 100;
+}
+
+/** El reparto sin lo pagado en la web: lo que se cobró o se reembolsa con dinero. */
+export function moneyAllocation(allocation: ExchangeAllocationEntry[] | null | undefined): ExchangeAllocationEntry[] {
+  return (allocation ?? []).filter((e) => e.method !== WEB_ORDER_METHOD);
+}
+
+/**
+ * Precio por unidad de una línea del pedido del TPV, en euros con 2 decimales: el total de la
+ * línea en céntimos entre las unidades, redondeado al céntimo. Lo usan el priceSet del pedido y el
+ * descuento de lo pagado en la web, para que los dos partan del mismo precio (revisión de Shopify
+ * del 29/12: con 50,05 € en 2 unidades, toFixed daba 25,02 y Math.round 25,03).
+ */
+export function posUnitPrice(total: number | string, quantity: number): number {
+  const q = Math.max(Number(quantity) || 0, 1);
+  return Math.round(cents(total) / q) / 100;
+}
+
+/** Importe en euros para notas: «20,00 €». */
+export function eurosText(amount: number): string {
+  return `${(Math.round(Number(amount) * 100) / 100).toFixed(2).replace('.', ',')} €`;
+}
+
+/**
+ * Precio del pedido de una venta de cambio con parte pagada en la web. Lo de la web va como un
+ * descuento fijo con el número del pedido web, y el pedido queda en lo cobrado en caja:
+ * - descuento = Σ(precio por unidad redondeado × cantidad) − cobrado, en céntimos, para que el
+ *   total del pedido sea siempre lo cobrado, sin céntimos sueltos (el descuento fijo se resta una
+ *   vez del total del pedido);
+ * - si no se cobró nada, el 100 % de la 0073;
+ * - IVA: solo de lo cobrado, repartido entre las líneas según su importe.
+ */
+export function webExchangeOrderPricing(opts: {
+  orderNumber: string | null | undefined;
+  lines: Array<{ total: number | string; quantity: number }>;
+  charged: number;
+  ratePercent: number;
+}): {
+  discount:
+    | { itemPercentageDiscountCode: { code: string; percentage: number } }
+    | { itemFixedDiscountCode: { code: string; amount: number } }
+    | null;
+  taxes: number[];
+} {
+  const gross = opts.lines.map((l) => cents(posUnitPrice(l.total, l.quantity)) * l.quantity);
+  const grossTotal = gross.reduce((a, b) => a + b, 0);
+  const charged = Math.min(Math.max(cents(opts.charged), 0), grossTotal);
+  if (charged <= 0) {
+    return { discount: webExchangeOrderDiscount(opts.orderNumber, opts.lines.map((l) => l.total)), taxes: gross.map(() => 0) };
+  }
+  // Lo cobrado, repartido por línea según su importe; el céntimo que sobre, a la línea más grande.
+  const share = gross.map((g) => (grossTotal > 0 ? Math.floor((charged * g) / grossTotal) : 0));
+  const rest = charged - share.reduce((a, b) => a + b, 0);
+  if (rest !== 0) share[gross.indexOf(Math.max(...gross))] += rest;
+  const taxes = posLineTaxes(share.map((c) => c / 100), opts.ratePercent, null);
+  const amount = grossTotal - charged;
+  return {
+    discount: amount > 0 ? { itemFixedDiscountCode: { code: webExchangeDiscountTitle(opts.orderNumber), amount: amount / 100 } } : null,
+    taxes,
+  };
+}
+
 /** Marca de la línea de nota de un cambio en el pedido web: no se repite si se reintenta. */
 export function webExchangeMarker(returnId: string): string {
   return `[X-${returnId.replace(/-/g, '').slice(0, 8)}]`;
@@ -1536,6 +1614,8 @@ export function webExchangeNoteLine(opts: {
   saleNumber: string | null;
   lines: Array<{ old?: string; new?: string; quantity: number | string }>;
   exchangedAt: string | Date;
+  /** 0075: diferencia cobrada en caja (artículo nuevo más caro). No está en este pedido. */
+  chargedInStore?: number | null;
 }): string {
   const fmt = (name: string, qty: number | string) => (Number(qty) > 1 ? `${Number(qty)} × ${name}` : name);
   const olds = opts.lines.filter((l) => l.old).map((l) => fmt(l.old as string, l.quantity));
@@ -1544,6 +1624,9 @@ export function webExchangeNoteLine(opts: {
     `${webExchangeMarker(opts.returnId)} Cambiado en tienda el ${madridDate(opts.exchangedAt)}`,
     `(${opts.returnNumber}${opts.saleNumber ? `, ${opts.saleNumber}` : ''}):`,
     `${olds.join(', ') || 'par devuelto'} por ${news.join(', ') || 'otra talla'}.`,
+    ...(Number(opts.chargedInStore ?? 0) > 0.005
+      ? [`Se cobraron además ${eurosText(Number(opts.chargedInStore))} en tienda, que no están en este pedido ni los devuelve la tienda.`]
+      : []),
     'Si devuelve el par nuevo: reembolsar sin «Reponer» y dar de alta esa talla a mano en Stockagile.',
   ].join(' ');
 }

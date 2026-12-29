@@ -159,7 +159,7 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
   const { fetchReturns } = useSaleReturns();
   const [returns, setReturns] = useState<SaleReturn[]>([]);
   const [selectedSale, setSelectedSale] = useState<{ id: string; number: string } | null>(null);
-  /** Cambiar talla en un paso (0070). */
+  /** Cambiar en un paso (0070; 0075: también por otro artículo). */
   const [exchangeSale, setExchangeSale] = useState<{ id: string; number: string } | null>(null);
   // Ticket de abono abierto: recién registrado (se imprime solo) o reimpresión desde la lista.
   const [refundTicket, setRefundTicket] = useState<{ id: string; justCreated: boolean } | null>(null);
@@ -330,12 +330,12 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
                 {foundWeb.status === 'cancelled' ? ' · cancelado' : ''}
               </p>
               <p className="text-xs text-muted-foreground">
-                Una devolución con dinero se hace en Shopify; aquí, solo el cambio de talla.
+                Una devolución con dinero se hace en Shopify; aquí, solo el cambio (otra talla u otro artículo).
               </p>
             </div>
             <Button onClick={() => setWebExchange(foundWeb)} disabled={foundWeb.status === 'cancelled'}>
               <ArrowLeftRight className="w-4 h-4 mr-2" />
-              Cambiar talla
+              Cambiar
             </Button>
           </div>
         )}
@@ -513,12 +513,12 @@ export function SalesHistory({ onQueryChange, searchElsewhere }: SalesHistoryPro
                             title={
                               invoice
                                 ? `Tiene la factura ${invoice.invoice_number}: el cambio necesita una factura rectificativa, que aún no se puede hacer desde PYMOVA`
-                                : 'Cambiar por otra talla del mismo modelo'
+                                : 'Cambiar por otra talla u otro artículo'
                             }
                             onClick={() => setExchangeSale({ id: sale.id, number: sale.sale_number })}
                           >
                             <ArrowLeftRight className="w-4 h-4 mr-2" />
-                            Cambiar talla
+                            Cambiar
                           </Button>
                         )}
                       </div>

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Clock, Globe, Loader2, Lock, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowLeftRight, Clock, Globe, Loader2, Lock, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -13,11 +13,15 @@ import { useBusiness } from '@/contexts/BusinessContext';
 import { useSellerSession } from '@/contexts/SellerSessionContext';
 import { useCashRegister } from '@/hooks/useCashRegister';
 import { useWebSizeExchange } from '@/hooks/useWebSizeExchange';
+import type { ProductWithStock } from '@/hooks/useInventory';
 import { VARIANT_COLUMNS } from '@/lib/catalogCosts';
 import { suggestedOpening } from '@/lib/cierreCaja';
-import { isLateExchange, sortSizes } from '@/lib/cambioTalla';
-import { webExchangeTotal, type WebOrderSnapshot } from '@/lib/cambioTallaWeb';
+import { discountPct } from '@/lib/sellerSession';
+import { exchangeChargePlan, exchangeTotals, isLateExchange, sortSizes, type ExchangeCharge } from '@/lib/cambioTalla';
+import { webExchangeCredit, type WebOrderSnapshot } from '@/lib/cambioTallaWeb';
 import { OpenRegisterDialog } from './OpenRegisterDialog';
+import { ExchangeCatalogLoader, ExchangeItemPicker, type ExchangeChoice } from './ExchangeItemPicker';
+import { ExchangeChargeFields } from './ExchangeChargeFields';
 
 interface Size {
   id: string;
@@ -39,11 +43,15 @@ interface WebExchangeDialogProps {
   onExchanged?: (newSaleId: string) => void;
 }
 
+const NO_CHARGE: ExchangeCharge = { voucher: null, mode: 'card', cashPart: null, cashReceived: null };
+
 /**
- * Cambiar talla de un pedido web (0073, opción B): otra talla del mismo modelo, al precio pagado en
- * la web y sin diferencia. El pedido web no se reembolsa: se le añade una nota. El par devuelto
- * vuelve a la tienda. La talla nueva no se devuelve con dinero en la tienda (sí se puede volver a
- * cambiar). Siempre con la caja abierta.
+ * Cambiar un pedido web (0073, opción B; 0075 «Cambiar artículo»): otra talla del mismo modelo, al
+ * precio pagado en la web y sin diferencia, u otro artículo con talla al precio de hoy. Si cuesta
+ * más, la diferencia se cobra en caja; si cuesta menos, por ahora no (parte 2): reembolso en Shopify
+ * y venta nueva. El pedido web no se reembolsa: se le añade una nota. El par devuelto vuelve a la
+ * tienda. Lo nuevo no se devuelve con dinero en la tienda (sí se puede volver a cambiar). Siempre
+ * con la caja abierta.
  */
 export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, onExchanged }: WebExchangeDialogProps) {
   const { activeBusiness } = useBusiness();
@@ -57,6 +65,12 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
   const [sizes, setSizes] = useState<Size[]>([]);
   const [qty, setQty] = useState<Record<string, number>>({});
   const [target, setTarget] = useState<Record<string, string>>({});
+  const [kind, setKind] = useState<Record<string, 'size' | 'other'>>({});
+  const [pick, setPick] = useState<Record<string, ExchangeChoice>>({});
+  const [disc, setDisc] = useState<Record<string, string>>({});
+  const [catalog, setCatalog] = useState<ProductWithStock[] | null>(null);
+  const onCatalog = useCallback((p: ProductWithStock[] | null) => setCatalog(p), []);
+  const [charge, setCharge] = useState<ExchangeCharge>(NO_CHARGE);
   const [days, setDays] = useState(30);
   const [openAsk, setOpenAsk] = useState(false);
 
@@ -84,6 +98,11 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
     let cancelled = false;
     setQty({});
     setTarget({});
+    setKind({});
+    setPick({});
+    setDisc({});
+    setCatalog(null);
+    setCharge(NO_CHARGE);
     setSizes([]);
     setSnapshot(null);
     void load(orderId, () => cancelled);
@@ -107,19 +126,46 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
   const lines = snapshot?.lines ?? [];
   const sizesOf = (productId: string | null) => sortSizes(sizes.filter((s) => s.product_id === productId && s.is_active));
   const sizeById = useMemo(() => new Map(sizes.map((s) => [s.id, s])), [sizes]);
+  const otherSizes = (l: (typeof lines)[number]) => sizesOf(l.product_id).filter((s) => s.id !== l.variant_id);
+  const kindOf = (l: (typeof lines)[number]) => kind[l.line_gid] ?? (otherSizes(l).length > 0 ? 'size' : 'other');
+  const euros = (v: string | undefined) => Math.max(Number((v ?? '').replace(',', '.')) || 0, 0);
   const parts = lines
-    .filter((l) => (qty[l.line_gid] ?? 0) > 0 && target[l.line_gid])
-    .map((l) => ({ line: l, qty: qty[l.line_gid], variantId: target[l.line_gid], unitPaid: l.unit_paid }));
-  const total = webExchangeTotal(parts);
+    .filter((l) => (qty[l.line_gid] ?? 0) > 0)
+    .flatMap((l) => {
+      const q = qty[l.line_gid];
+      const credit = webExchangeCredit(l, q);
+      if (kindOf(l) === 'other') {
+        const p = pick[l.line_gid];
+        if (!p) return [];
+        return [{ line: l, qty: q, credit, variantId: p.variantId, newPrice: p.price, other: true, discount: euros(disc[l.line_gid]), choice: p as ExchangeChoice | null }];
+      }
+      if (!target[l.line_gid]) return [];
+      return [{
+        line: l, qty: q, credit, variantId: target[l.line_gid], newPrice: sizeById.get(target[l.line_gid])?.price ?? 0,
+        other: false, discount: 0, choice: null as ExchangeChoice | null,
+      }];
+    });
+  const needCatalog = lines.some((l) => (qty[l.line_gid] ?? 0) > 0 && kindOf(l) === 'other');
+  // El valor de cada par ya va en `credit` (lo pagado en la web), sin la línea del ticket.
+  const totals = exchangeTotals(parts.map(({ line: _line, ...p }) => p));
+  const direction = totals.difference > 0 ? 'charge' : totals.difference < 0 ? 'refund' : null;
+  const plan = exchangeChargePlan(direction === 'charge' ? totals.difference : 0, charge);
   const late = snapshot ? isLateExchange(snapshot.order.created_at, days) : false;
   const problems = parts.flatMap((p) => {
-    const size = sizeById.get(p.variantId);
     const out: string[] = [];
+    if (p.choice) {
+      if (p.choice.stock < p.qty) out.push(`${p.choice.label}: no quedan unidades suficientes.`);
+      if (p.discount > p.qty * p.newPrice) out.push(`${p.choice.label}: el descuento es mayor que su precio.`);
+      return out;
+    }
+    const size = sizeById.get(p.variantId);
     if (p.variantId === p.line.variant_id) out.push(`${p.line.product_name}: es la misma talla.`);
     if (size && size.stock_quantity < p.qty) out.push(`${size.name}: no quedan unidades suficientes.`);
     return out;
   });
-  const canSubmit = !!snapshot && !snapshot.order.blocked && parts.length > 0 && problems.length === 0 && !isSubmitting;
+  const unlinked = parts.filter((p) => p.choice && !p.choice.linked).map((p) => p.choice!.label);
+  const canSubmit = !!snapshot && !snapshot.order.blocked && parts.length > 0 && problems.length === 0
+    && direction !== 'refund' && !(direction === 'charge' && plan.error) && !isSubmitting;
 
   const handleSubmit = async (opts: { registerReady?: boolean } = {}) => {
     if (!orderId || !canSubmit) return;
@@ -142,12 +188,27 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
       lateAuthorizationId = await authorize('late_exchange', `el cambio de un pedido de más de ${days} días`);
       if (!lateAuthorizationId) return;
     }
+    let priceAuthorizationId: string | null = null;
+    if (totals.otherDiscount > 0) {
+      const pct = discountPct(totals.otherDiscount, totals.otherGross - totals.otherDiscount);
+      if (!can(pick.seller, 'discount', pct)) {
+        priceAuthorizationId = await authorize('discount', 'el descuento del artículo nuevo', pct);
+        if (!priceAuthorizationId) return;
+      }
+    }
+    const charging = direction === 'charge';
     const result = await createExchange({
       orderId,
-      lines: parts.map((p) => ({ line_gid: p.line.line_gid, quantity: p.qty, new_variant_id: p.variantId })),
+      lines: parts.map((p) => ({ line_gid: p.line.line_gid, quantity: p.qty, new_variant_id: p.variantId, discount: p.discount })),
+      expectedDifference: totals.difference,
+      voucherCode: charging ? plan.voucherCode : null,
+      voucherAmount: charging && plan.voucherAmount > 0 ? plan.voucherAmount : null,
+      payments: charging ? plan.payments : null,
+      cashReceived: charging ? plan.cashReceived : null,
       sellerSessionId: pick.seller?.sessionId ?? null,
       authorizationId,
       lateAuthorizationId,
+      priceAuthorizationId,
     });
     if (!result) {
       if (pick.seller) dropSession(pick.seller.sessionId);
@@ -175,15 +236,16 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ArrowLeftRight className="w-5 h-5" />
-              Cambiar talla · pedido web {snapshot?.order.order_number ?? orderNumber ?? ''}
+              Cambiar · pedido web {snapshot?.order.order_number ?? orderNumber ?? ''}
             </DialogTitle>
             <DialogDescription>
-              Elige los pares que se cambian y la talla nueva (del mismo modelo). Sale al precio pagado en la web, sin
-              diferencia. El pedido web no se reembolsa: se le añade una nota. El par devuelto vuelve a la tienda.
+              Elige los pares que se cambian y, para cada uno, otra talla del mismo modelo (al precio pagado en la web)
+              u otro artículo (al precio de hoy: si cuesta más, la diferencia se cobra en caja). El pedido web no se
+              reembolsa: se le añade una nota. El par devuelto vuelve a la tienda.
             </DialogDescription>
           </DialogHeader>
 
@@ -221,9 +283,11 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
 
               <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                 {lines.map((l) => {
-                  const options = sizesOf(l.product_id);
-                  const exchangeable = !l.blocked_reason && l.available > 0 && options.length > 1;
+                  const options = otherSizes(l);
+                  const exchangeable = !l.blocked_reason && l.available > 0;
                   const q = qty[l.line_gid] ?? 0;
+                  const k = kindOf(l);
+                  const chosen = pick[l.line_gid];
                   return (
                     <div key={l.line_gid} className="rounded-lg border p-3 space-y-2">
                       <div className="flex items-center justify-between gap-3">
@@ -250,11 +314,62 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
                           />
                         ) : (
                           <span className="text-xs text-muted-foreground text-right max-w-[45%]">
-                            {l.blocked_reason ?? 'Sin otras tallas'}
+                            {l.blocked_reason ?? 'Ya cambiado'}
                           </span>
                         )}
                       </div>
                       {exchangeable && q > 0 && (
+                        <div className="flex gap-1" role="group" aria-label={`Qué se lleva a cambio de ${l.product_name}`}>
+                          <Button
+                            type="button" size="sm" className="h-7"
+                            variant={k === 'size' ? 'default' : 'outline'}
+                            disabled={options.length === 0}
+                            onClick={() => setKind((prev) => ({ ...prev, [l.line_gid]: 'size' }))}
+                          >
+                            Otra talla
+                          </Button>
+                          <Button
+                            type="button" size="sm" className="h-7"
+                            variant={k === 'other' ? 'default' : 'outline'}
+                            onClick={() => setKind((prev) => ({ ...prev, [l.line_gid]: 'other' }))}
+                          >
+                            Otro artículo
+                          </Button>
+                        </div>
+                      )}
+                      {exchangeable && q > 0 && k === 'other' && (
+                        chosen ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium">{chosen.label}</span>
+                            <span className="text-xs text-muted-foreground">{eur(chosen.price)}/ud · {chosen.stock} uds</span>
+                            <Button
+                              type="button" size="sm" variant="ghost" className="h-7"
+                              onClick={() => setPick((prev) => { const n = { ...prev }; delete n[l.line_gid]; return n; })}
+                            >
+                              Elegir otro
+                            </Button>
+                            <div className="flex items-center gap-1 ml-auto">
+                              <Label htmlFor={`disc-${l.line_gid}`} className="text-xs shrink-0">Descuento €</Label>
+                              <Input
+                                id={`disc-${l.line_gid}`}
+                                inputMode="decimal"
+                                className="h-8 w-24"
+                                placeholder="0,00"
+                                value={disc[l.line_gid] ?? ''}
+                                onChange={(e) => setDisc((prev) => ({ ...prev, [l.line_gid]: e.target.value }))}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <ExchangeItemPicker
+                            products={catalog}
+                            qty={q}
+                            excludeProductId={l.product_id}
+                            onPick={(c) => setPick((prev) => ({ ...prev, [l.line_gid]: c }))}
+                          />
+                        )
+                      )}
+                      {exchangeable && q > 0 && k === 'size' && (
                         <div className="flex items-center gap-2">
                           <Label className="text-sm shrink-0">Talla nueva</Label>
                           <Select
@@ -265,7 +380,7 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
                               <SelectValue placeholder="Elige la talla" />
                             </SelectTrigger>
                             <SelectContent>
-                              {options.filter((s) => s.id !== l.variant_id).map((s) => (
+                              {options.map((s) => (
                                 <SelectItem key={s.id} value={s.id} disabled={s.stock_quantity < q}>
                                   {s.name} · {s.stock_quantity} uds
                                 </SelectItem>
@@ -282,6 +397,16 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
                 )}
               </div>
 
+              {unlinked.length > 0 && (
+                <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {unlinked.join(', ')} no {unlinked.length > 1 ? 'están enlazados' : 'está enlazado'} con Shopify: Shopify no
+                    restará {unlinked.length > 1 ? 'esos artículos' : 'ese artículo'}. Se puede seguir.
+                  </span>
+                </div>
+              )}
+
               {problems.length > 0 && (
                 <ul className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive space-y-1">
                   {problems.map((p) => <li key={p}>{p}</li>)}
@@ -289,12 +414,33 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
               )}
 
               <div className="rounded-lg bg-muted px-4 py-3 space-y-1 text-sm">
-                <div className="flex justify-between"><span className="text-muted-foreground">Pagado en la web</span><span>{eur(total)}</span></div>
-                <div className="flex justify-between text-base font-semibold pt-1"><span>Diferencia</span><span>Sin diferencia</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Pagado en la web</span><span>{eur(totals.oldTotal)}</span></div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{totals.anyOther ? 'Artículo nuevo' : 'Talla nueva (al precio pagado)'}</span>
+                  <span>{eur(totals.newTotal)}</span>
+                </div>
+                {totals.otherDiscount > 0 && (
+                  <div className="flex justify-between text-xs text-muted-foreground"><span>Descuento a mano incluido</span><span>{eur(totals.otherDiscount)}</span></div>
+                )}
+                <div className="flex justify-between text-base font-semibold pt-1">
+                  <span>{direction === 'charge' ? 'A pagar en caja' : 'Diferencia'}</span>
+                  <span>{direction === 'charge' ? eur(totals.difference) : direction === 'refund' ? eur(totals.difference) : 'Sin diferencia'}</span>
+                </div>
                 <p className="text-xs text-muted-foreground pt-1">
-                  La talla nueva se puede volver a cambiar, pero el dinero solo se devuelve en la web.
+                  Lo nuevo se puede volver a cambiar, pero el dinero pagado en la web solo se devuelve en la web.
                 </p>
               </div>
+
+              {direction === 'refund' && (
+                <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  El artículo nuevo cuesta {eur(-totals.difference)} menos. Por ahora no se puede devolver la diferencia de
+                  un pedido web: hazlo con un reembolso en Shopify (con «Reponer») y una venta nueva en el TPV.
+                </div>
+              )}
+
+              {direction === 'charge' && (
+                <ExchangeChargeFields due={totals.difference} charge={charge} plan={plan} onChange={setCharge} />
+              )}
 
               {!openSession && (
                 <div
@@ -322,12 +468,13 @@ export function WebExchangeDialog({ open, onOpenChange, orderId, orderNumber, on
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {open && needCatalog && <ExchangeCatalogLoader onLoaded={onCatalog} />}
       <OpenRegisterDialog
         open={openAsk}
         onOpenChange={setOpenAsk}
         lastKeep={suggestedOpening(registerHistory[0])}
         isWorking={registerWorking}
-        description="Un cambio de talla necesita la caja abierta. El cambio sigue donde estaba."
+        description="Un cambio necesita la caja abierta. El cambio sigue donde estaba."
         confirmLabel={parts.length > 0 ? 'Abrir caja y hacer el cambio' : 'Abrir caja'}
         onConfirm={(amount) => void openRegisterAndExchange(amount)}
       />

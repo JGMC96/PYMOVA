@@ -183,7 +183,13 @@ export function exchangeTicketDoc(row: StoredSaleRow, ret: StoredExchangeReturn,
   const newTotal = round2(Number(row.total));
   const returnedTotal = round2(Number(ret.total));
   const difference = round2(newTotal - returnedTotal);
-  const charged = (row.payments ?? []).find((p) => p.method !== 'exchange');
+  // 0075: la diferencia se puede cobrar con vale (en la venta), efectivo y tarjeta a la vez.
+  const voucherPaid = round2(Number(row.voucher_amount ?? 0));
+  const differencePayments = [
+    ...(voucherPaid > 0 ? [{ method: 'store_credit', amount: voucherPaid }] : []),
+    ...(row.payments ?? []).filter((p) => p.method !== 'exchange').map((p) => ({ method: p.method, amount: round2(Number(p.amount)) })),
+  ];
+  const charged = differencePayments[0];
   const voucher = ret.store_vouchers?.[0];
   return {
     ...sale,
@@ -201,6 +207,7 @@ export function exchangeTicketDoc(row: StoredSaleRow, ret: StoredExchangeReturn,
       returnedTotal,
       difference,
       differenceMethod: difference > 0 ? charged?.method ?? null : difference < 0 ? ret.refund_method : null,
+      differencePayments: difference > 0 && differencePayments.length > 1 ? differencePayments : null,
       webOrder: ret.online_orders?.order_number ?? null,
       returned: ret.sale_return_items.map((i) => {
         const quantity = Number(i.quantity);
