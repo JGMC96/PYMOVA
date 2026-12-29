@@ -519,6 +519,13 @@
       "when": 1798484758918,
       "tag": "0073_cambio_talla_pedidos_web",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1798557736667,
+      "tag": "0074_acceso_solo_marketing",
+      "breakpoints": true
     }
   ]
 }
