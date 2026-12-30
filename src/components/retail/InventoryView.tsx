@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
-import { Package, RefreshCw, Edit2, Layers, History, Tag, Barcode } from 'lucide-react';
+import { Fragment, useMemo, useState } from 'react';
+import { Package, RefreshCw, Edit2, Layers, History, Tag, Barcode, Search, X, ChevronRight, ChevronDown } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Table,
   TableBody,
@@ -23,6 +25,8 @@ import { LabelPrintDialog } from '@/components/labels/LabelPrintDialog';
 import { labelDataFor } from '@/lib/labels';
 import { needsCodes } from '@/lib/catalogCodes';
 import { GenerateCodesDialog } from './GenerateCodesDialog';
+import { filterInventory, INVENTORY_STOCK_FILTERS, type InventoryStockFilter } from '@/lib/inventoryFilters';
+import { cn } from '@/lib/utils';
 
 /** Un producto sin tallas se ajusta solo; uno con tallas, todas en la rejilla. */
 function adjustTargetFor(product: ProductWithStock): StockAdjustTarget {
@@ -52,6 +56,19 @@ export function InventoryView() {
   };
   const [labelsProduct, setLabelsProduct] = useState<ProductWithStock | null>(null);
   const [codesProduct, setCodesProduct] = useState<ProductWithStock | null>(null);
+  // Buscador (el mismo criterio que el TPV), filtro de stock y tallas desplegadas en la fila.
+  const [query, setQuery] = useState('');
+  const [stockFilter, setStockFilter] = useState<InventoryStockFilter>('all');
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const hits = useMemo(() => filterInventory(products, query, stockFilter), [products, query, stockFilter]);
+  const filtering = query.trim() !== '' || stockFilter !== 'all';
+  const toggleExpanded = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   // Todos los SKU del negocio, para proponer el siguiente modelo y no repetir.
   const existingSkus = useMemo(
     () => products.flatMap((p) => [p.sku, ...p.variants.map((v) => v.sku)]),
@@ -93,6 +110,54 @@ export function InventoryView() {
               <p>No hay productos registrados</p>
             </div>
           ) : (
+            <>
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[16rem] flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setQuery('');
+                    // La pistola acaba en Intro: se selecciona el código para que el siguiente lo sustituya.
+                    if (e.key === 'Enter') e.currentTarget.select();
+                  }}
+                  placeholder="Busca por nombre, talla, SKU o código de barras"
+                  aria-label="Buscar producto"
+                  className="pl-8 pr-8"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    aria-label="Borrar la búsqueda"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              <Select value={stockFilter} onValueChange={(v) => setStockFilter(v as InventoryStockFilter)}>
+                <SelectTrigger className="w-[13rem]" aria-label="Filtrar por stock">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {INVENTORY_STOCK_FILTERS.map((f) => (
+                    <SelectItem key={f.value} value={f.value}>
+                      {f.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <span className="text-sm text-muted-foreground">
+                {filtering ? `${hits.length} de ${products.length} productos` : `${products.length} productos`}
+              </span>
+            </div>
+            {hits.length === 0 ? (
+              <div className="py-8 text-center text-muted-foreground">
+                <p>{query.trim() ? 'Ningún producto encaja con la búsqueda' : 'Ningún producto con ese stock'}</p>
+              </div>
+            ) : (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -106,13 +171,39 @@ export function InventoryView() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {products.map((product) => (
-                  <TableRow key={product.id}>
+                {hits.map(({ product, variant }) => {
+                  const open = expanded.has(product.id);
+                  return (
+                  <Fragment key={product.id}>
+                  <TableRow className={open ? 'border-b-0' : undefined}>
                     <TableCell className="font-medium">
-                      {product.name}
-                      {product.barcode && (
-                        <span className="block text-xs text-muted-foreground">{product.barcode}</span>
-                      )}
+                      <div className="flex items-start gap-1">
+                        {product.variants.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleExpanded(product.id)}
+                            className="mt-0.5 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                            title={open ? 'Ocultar las tallas' : 'Ver el stock de cada talla'}
+                            aria-expanded={open}
+                            aria-label={`${open ? 'Ocultar' : 'Ver'} las tallas de ${product.name}`}
+                          >
+                            {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                          </button>
+                        ) : (
+                          <span className="w-5 shrink-0" />
+                        )}
+                        <div>
+                          {product.name}
+                          {product.barcode && (
+                            <span className="block text-xs text-muted-foreground">{product.barcode}</span>
+                          )}
+                          {variant && (
+                            <span className="block whitespace-nowrap text-xs font-normal text-primary">
+                              Talla {variant.name} · {variant.stock_quantity} {variant.stock_quantity === 1 ? 'ud' : 'uds'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </TableCell>
 
                     <TableCell>
@@ -194,9 +285,34 @@ export function InventoryView() {
                       )}
                     </TableCell>
                   </TableRow>
-                ))}
+                  {open && (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={7} className="pt-0">
+                        <div className="flex flex-wrap gap-1.5 pl-6">
+                          {product.variants.map((v) => (
+                            <span
+                              key={v.id}
+                              className={cn(
+                                'rounded-md border px-2 py-0.5 text-xs',
+                                v.stock_quantity <= 0 && 'border-destructive/40 bg-destructive/10 text-destructive',
+                                variant?.id === v.id && 'ring-2 ring-primary',
+                              )}
+                              title={v.sku ?? undefined}
+                            >
+                              {v.name} · <span className="font-semibold">{v.stock_quantity}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  </Fragment>
+                  );
+                })}
               </TableBody>
             </Table>
+            )}
+            </>
           )}
         </CardContent>
 
