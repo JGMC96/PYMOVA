@@ -17,7 +17,8 @@ import { useSellerSession } from '@/contexts/SellerSessionContext';
 import { useTicketConfig } from '@/hooks/useTicketConfig';
 import { movementTotals } from '@/lib/cashMovements';
 import {
-  CLOSING_WITHDRAWAL_REASON, closingDocFromHistory, parseCash, suggestedOpening, type ClosingDoc,
+  CLOSING_WITHDRAWAL_REASON, closingDocFromHistory, EXCHANGE_METHOD, methodTotals, parseCash, registerSalesTotal,
+  suggestedOpening, type ClosingDoc,
 } from '@/lib/cierreCaja';
 import { printClosing } from '@/lib/ticket';
 import { PAYMENT_LABELS } from '@/lib/storeProfiles';
@@ -66,7 +67,12 @@ export function CashRegisterPanel() {
   }, [openSession, openingTouched, lastKeep]);
   const openingValue = parseCash(openingAmount);
   const openingDiffers = lastKeep !== null && openingValue !== null && Math.abs(openingValue - lastKeep) >= 0.005;
-  const salesTotal = summary.reduce((s, r) => s + Number(r.total_amount ?? 0), 0);
+  // Sin «Cambio»: el crédito de un cambio paga el artículo nuevo, no es dinero que entre.
+  const salesTotal = registerSalesTotal(summary);
+  const byMethod = methodTotals(summary);
+  const refundsTotal = byMethod
+    .filter((m) => m.method !== EXCHANGE_METHOD)
+    .reduce((s, m) => s + (m.refunded ?? 0), 0);
   // Ventas del turno: cada venta una vez. El resumen por forma de pago cuenta dos veces una venta
   // mixta (o con vale y otra forma); el de por vendedor, no (0065).
   const salesCount = bySeller.length > 0
@@ -304,27 +310,40 @@ export function CashRegisterPanel() {
                     <TableHead>Método</TableHead>
                     <TableHead className="text-center">Ventas</TableHead>
                     <TableHead className="text-right">Importe</TableHead>
+                    <TableHead className="text-right">Devuelto</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {summary.map((row) => (
-                    <TableRow key={row.payment_method}>
-                      <TableCell>
-                        <Badge variant="outline">
-                          {PAYMENT_LABELS[row.payment_method] ?? row.payment_method}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-center">{row.sales_count}</TableCell>
-                      <TableCell className="text-right font-medium">
-                        {row.total_amount === null ? '—' : fmt(Number(row.total_amount))}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {byMethod.map((row) => {
+                    const isExchange = row.method === EXCHANGE_METHOD;
+                    return (
+                      <TableRow key={row.method}>
+                        <TableCell>
+                          <Badge variant="outline">
+                            {PAYMENT_LABELS[row.method] ?? row.method}
+                          </Badge>
+                          {isExchange && (
+                            <p className="mt-1 text-xs text-muted-foreground">No es dinero: lo paga lo devuelto. No suma en el total.</p>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-center">{row.salesCount}</TableCell>
+                        <TableCell className={cn('text-right font-medium', isExchange && 'text-muted-foreground')}>
+                          {row.sold === null ? '—' : fmt(row.sold)}
+                        </TableCell>
+                        <TableCell className="text-right text-muted-foreground">
+                          {row.refunded === null ? '—' : isExchange || row.refunded <= 0 ? '' : `−${fmt(row.refunded)}`}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                   <TableRow>
                     <TableCell className="font-semibold">Total</TableCell>
                     <TableCell className="text-center font-semibold">{salesCount}</TableCell>
                     <TableCell className="text-right font-semibold text-primary">
                       {isBlind ? '—' : fmt(salesTotal)}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold text-muted-foreground">
+                      {isBlind ? '—' : refundsTotal > 0 ? `−${fmt(refundsTotal)}` : ''}
                     </TableCell>
                   </TableRow>
                 </TableBody>
