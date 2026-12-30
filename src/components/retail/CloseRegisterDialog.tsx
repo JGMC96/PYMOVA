@@ -7,8 +7,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import type { RegisterSession, RegisterSummaryRow } from '@/hooks/useCashRegister';
 import {
-  cashOutcome, countTotal, DENOMINATIONS, denominationLabel, expectedBreakdown, parseCash, withdrawalPlan,
-  type ClosingDoc,
+  cardExpected, cashOutcome, closingPayments, countTotal, DENOMINATIONS, denominationLabel, expectedBreakdown, parseCash,
+  withdrawalPlan, type ClosingDoc,
 } from '@/lib/cierreCaja';
 import { PAYMENT_LABELS } from '@/lib/storeProfiles';
 import { salesOutsideRegisterWarning } from '@/lib/cobro';
@@ -75,6 +75,8 @@ export function CloseRegisterDialog({
   const [keepRaw, setKeepRaw] = useState('');
   const [request, setRequest] = useState<CloseRequest | null>(null);
   const [snapshot, setSnapshot] = useState<{ session: RegisterSession; summary: RegisterSummaryRow[] } | null>(null);
+  // «Cerrar caja» ya pulsado: hasta que acaba no se puede volver a pulsar (doble clic).
+  const [submitting, setSubmitting] = useState(false);
   // Ventas de hoy guardadas sin caja (no entran en este cierre): solo para avisar.
   const [outside, setOutside] = useState<{ total: number }[]>([]);
 
@@ -110,6 +112,7 @@ export function CloseRegisterDialog({
     setKeepRaw(toInput(defaultKeep));
     setRequest(null);
     setSnapshot(null);
+    setSubmitting(false);
     // Solo al abrir el asistente.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -117,7 +120,6 @@ export function CloseRegisterDialog({
   // Corregir ticket (0071): cuántas correcciones se hicieron en esta caja (ya están en las cifras).
   const corrections = useRegisterCorrectionsCount(open ? session?.id : null).data ?? 0;
   const cashRow = summary.find((s) => s.payment_method === 'cash');
-  const cardRow = summary.find((s) => s.payment_method === 'card');
   const expected = useMemo(
     () => (isBlind || !session
       ? null
@@ -139,8 +141,10 @@ export function CloseRegisterDialog({
   const outcome = counted !== null && expected ? cashOutcome(counted, expected.total) : null;
   const notesRequired = !!outcome && !outcome.ok;
   const card = cardRaw.trim() ? parseCash(cardRaw) : null;
-  const cardSales = cardRow?.total_amount == null ? null : Number(cardRow.total_amount);
-  const cardOutcome = card !== null && cardSales !== null ? cashOutcome(card, cardSales) : null;
+  // El datáfono marca lo cobrado con tarjeta menos lo devuelto con tarjeta (también la diferencia
+  // devuelta en un cambio a un artículo más barato).
+  const cardTotals = cardExpected(summary);
+  const cardOutcome = card !== null && cardTotals ? cashOutcome(card, cardTotals.net!) : null;
 
   const keepWanted = parseCash(keepRaw);
   const plan = counted !== null && keepWanted !== null
@@ -151,27 +155,29 @@ export function CloseRegisterDialog({
   const canClose = !!plan && !plan.problem && !isWorking;
 
   const confirm = async () => {
-    if (!plan || plan.problem || counted === null || !session) return;
+    if (submitting || !plan || plan.problem || counted === null || !session) return;
     const req: CloseRequest = { countedTotal: counted, withdrawal: plan.withdrawal, keep: plan.keep, notes: notes.trim() };
+    setSubmitting(true);
     setSnapshot({ session, summary });
-    const ok = await onConfirm(req);
-    if (ok) {
-      setRequest(req);
-      setStep(4);
+    try {
+      const ok = await onConfirm(req);
+      if (ok) {
+        setRequest(req);
+        setStep(4);
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
+
+  // La caja se cerró mientras la ventana estaba abierta (en otro equipo o en otra pestaña): no hay
+  // nada que cerrar. Se dice, en vez de no hacer nada al pulsar.
+  const alreadyClosed = open && step < 4 && !session && !submitting;
 
   const doc: ClosingDoc | null = useMemo(() => {
     if (step !== 4 || !request || !snapshot) return null;
     const s = closedSession;
-    const payments = snapshot.summary
-      .filter((r) => Number(r.sales_count) > 0)
-      .map((r) => ({
-        method: r.payment_method,
-        label: PAYMENT_LABELS[r.payment_method] ?? r.payment_method,
-        count: Number(r.sales_count),
-        amount: r.total_amount === null ? null : Number(r.total_amount),
-      }));
+    const payments = closingPayments(snapshot.summary, PAYMENT_LABELS);
     // Lo del servidor manda: esperado y diferencia los calcula close_register_session, ya sin la retirada.
     const serverExpected = s?.expected_amount == null ? null : Number(s.expected_amount) + request.withdrawal;
     return {
@@ -191,9 +197,12 @@ export function CloseRegisterDialog({
       withdrawal: request.withdrawal,
       keep: request.keep,
       cardTerminal: card,
+      cardExpected: card !== null ? cardExpected(snapshot.summary)?.net ?? null : null,
       notes: request.notes || null,
     };
   }, [step, request, snapshot, closedSession, personName, isBlind, cashRefunds, movements, expected, outcome, card]);
+
+  const turnPayments = closingPayments(summary, PAYMENT_LABELS);
 
   const titles: Record<Step, string> = {
     1: '1 de 3 · El turno',
@@ -203,19 +212,27 @@ export function CloseRegisterDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!isWorking) onOpenChange(o); }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!isWorking && !submitting) onOpenChange(o); }}>
       <DialogContent className="max-h-[92vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Cerrar caja · {titles[step]}</DialogTitle>
           <DialogDescription>
-            {step === 1 && 'Repasa el turno antes de contar.'}
-            {step === 2 && 'Cuenta todo el efectivo que hay ahora en el cajón, también el fondo.'}
-            {step === 3 && 'Lo que no dejes en el cajón se apunta como «Retirada al banco».'}
+            {alreadyClosed && 'No queda ninguna caja abierta.'}
+            {!alreadyClosed && step === 1 && 'Repasa el turno antes de contar.'}
+            {!alreadyClosed && step === 2 && 'Cuenta todo el efectivo que hay ahora en el cajón, también el fondo.'}
+            {!alreadyClosed && step === 3 && 'Lo que no dejes en el cajón se apunta como «Retirada al banco».'}
             {step === 4 && 'El cierre está guardado. Puedes imprimir el resumen.'}
           </DialogDescription>
         </DialogHeader>
 
-        {step === 1 && (
+        {alreadyClosed && (
+          <p role="status" className="flex items-start gap-2 rounded-md border p-3 text-sm">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            Esta caja ya está cerrada. El cierre está en «Historial de cierres», donde puedes imprimirlo.
+          </p>
+        )}
+
+        {!alreadyClosed && step === 1 && (
           <div className="space-y-4 text-sm">
             {outsideWarning && (
               <p
@@ -228,15 +245,24 @@ export function CloseRegisterDialog({
             )}
             <div className="space-y-1">
               <p className="font-medium">Ventas del turno</p>
-              {summary.filter((r) => Number(r.sales_count) > 0).length === 0 ? (
+              {turnPayments.length === 0 ? (
                 <p className="text-muted-foreground">Todavía no hay ventas en este turno.</p>
               ) : (
-                summary.filter((r) => Number(r.sales_count) > 0).map((r) => (
-                  <div key={r.payment_method} className="flex justify-between">
-                    <span className="text-muted-foreground">
-                      {PAYMENT_LABELS[r.payment_method] ?? r.payment_method} · {r.sales_count}
-                    </span>
-                    <span>{r.total_amount === null ? '—' : fmt(Number(r.total_amount))}</span>
+                turnPayments.map((r) => (
+                  <div key={r.method}>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">
+                        {r.label} · {r.count}
+                        {r.method === 'exchange' && ' (no es dinero: lo paga lo devuelto)'}
+                      </span>
+                      <span>{r.amount === null ? '—' : fmt(r.amount)}</span>
+                    </div>
+                    {!!r.refunded && r.refunded > 0 && (
+                      <div className="flex justify-between pl-3 text-xs text-muted-foreground">
+                        <span>devuelto con {r.label.toLowerCase()}</span>
+                        <span className="text-destructive">−{fmt(r.refunded)}</span>
+                      </div>
+                    )}
                   </div>
                 ))
               )}
@@ -272,7 +298,7 @@ export function CloseRegisterDialog({
           </div>
         )}
 
-        {step === 2 && (
+        {!alreadyClosed && step === 2 && (
           <div className="space-y-4 text-sm">
             <p className="flex items-start gap-1.5 rounded-md bg-muted p-2 text-xs text-muted-foreground">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -363,16 +389,18 @@ export function CloseRegisterDialog({
                 value={cardRaw}
                 onChange={(e) => setCardRaw(e.target.value)}
               />
-              {cardOutcome && (
+              {cardOutcome && cardTotals && (
                 <p className={cn('text-xs', cardOutcome.ok ? 'text-primary' : 'text-destructive')}>
-                  Tarjeta en PYMOVA {fmt(cardSales!)}: {cardOutcome.ok ? 'cuadra con el datáfono' : `${cardOutcome.text.toLowerCase()} en el datáfono`}.
+                  Tarjeta en PYMOVA {fmt(cardTotals.net!)}
+                  {(cardTotals.refunded ?? 0) > 0 && ` (${fmt(cardTotals.sold!)} cobrado − ${fmt(cardTotals.refunded!)} devuelto)`}
+                  : {cardOutcome.ok ? 'cuadra con el datáfono' : `${cardOutcome.text.toLowerCase()} en el datáfono`}.
                 </p>
               )}
             </div>
           </div>
         )}
 
-        {step === 3 && counted !== null && (
+        {!alreadyClosed && step === 3 && counted !== null && (
           <div className="space-y-4 text-sm">
             <div className="flex justify-between rounded-lg border px-3 py-2">
               <span>Has contado</span>
@@ -437,20 +465,23 @@ export function CloseRegisterDialog({
         )}
 
         <DialogFooter className="gap-2 sm:gap-0">
-          {step > 1 && step < 4 && (
-            <Button type="button" variant="outline" onClick={() => setStep((s) => (s - 1) as Step)} disabled={isWorking}>
+          {alreadyClosed && (
+            <Button type="button" onClick={() => onOpenChange(false)}>Cerrar</Button>
+          )}
+          {!alreadyClosed && step > 1 && step < 4 && (
+            <Button type="button" variant="outline" onClick={() => setStep((s) => (s - 1) as Step)} disabled={isWorking || submitting}>
               <ArrowLeft className="mr-1 h-4 w-4" /> Atrás
             </Button>
           )}
-          {step === 1 && (
+          {!alreadyClosed && step === 1 && (
             <Button type="button" onClick={() => setStep(2)}>Siguiente: contar el efectivo</Button>
           )}
-          {step === 2 && (
+          {!alreadyClosed && step === 2 && (
             <Button type="button" onClick={() => setStep(3)} disabled={!canCount}>Siguiente</Button>
           )}
-          {step === 3 && (
-            <Button type="button" variant="destructive" onClick={() => void confirm()} disabled={!canClose}>
-              {isWorking ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Lock className="mr-2 h-4 w-4" />}
+          {!alreadyClosed && step === 3 && (
+            <Button type="button" variant="destructive" onClick={() => void confirm()} disabled={!canClose || submitting}>
+              {isWorking || submitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Lock className="mr-2 h-4 w-4" />}
               Cerrar caja
             </Button>
           )}

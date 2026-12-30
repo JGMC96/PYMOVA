@@ -261,6 +261,32 @@ describe.skipIf(!RLS_DB_URL)('RLS · cambiar artículo (0075)', () => {
       expect(await efectivoEsperado()).toBe(efectivo - 20);
     });
 
+    it('cierre de caja: lo devuelto a tarjeta en un cambio sale en «Tarjeta» devuelto, y lo cobrado con tarjeta, en vendido', async () => {
+      // El cierre compara el datáfono con tarjeta vendida − tarjeta devuelta (cardExpected).
+      const tarjeta = async () => {
+        const r = (await resumen()).card ?? { ventas: 0, devoluciones: 0 };
+        return { ventas: r.ventas ?? 0, devoluciones: r.devoluciones ?? 0 };
+      };
+      const antes = await tarjeta();
+      // Caso del 30/12: más barato y la diferencia (20) devuelta a tarjeta.
+      const barata = await vender(talla['38']);
+      await cambiar({
+        venta: barata, lineas: [{ sale_item_id: await lineaDe(barata), quantity: 1, new_variant_id: zapatilla }], esperada: -20, metodo: 'card',
+      });
+      const trasBarata = await tarjeta();
+      expect(r2(trasBarata.ventas - antes.ventas)).toBe(100);
+      expect(r2(trasBarata.devoluciones - antes.devoluciones)).toBe(20);
+      // Más caro y la diferencia (20) cobrada con tarjeta: suma en vendido, no en devuelto.
+      const cara = await vender(talla['38']);
+      await cambiar({
+        venta: cara, lineas: [{ sale_item_id: await lineaDe(cara), quantity: 1, new_variant_id: sandalia['38'] }],
+        esperada: 20, pagos: [{ method: 'card', amount: 20 }],
+      });
+      const trasCara = await tarjeta();
+      expect(r2(trasCara.ventas - trasBarata.ventas)).toBe(120);
+      expect(r2(trasCara.devoluciones - trasBarata.devoluciones)).toBe(0);
+    });
+
     it('más barata y devuelta en vale: un vale por la diferencia', async () => {
       const venta = await vender(talla['38']);
       const r = await cambiar({

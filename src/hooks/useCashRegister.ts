@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusiness } from '@/contexts/BusinessContext';
 import { toast } from 'sonner';
@@ -68,11 +68,15 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
   const [bySeller, setBySeller] = useState<RegisterSellerRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isWorking, setIsWorking] = useState(false);
+  // Negocio ya cargado una vez. Las recargas siguientes (al abrir o cerrar la caja, al pulsar
+  // «Actualizar») no vuelven a poner isLoading: la pantalla de Caja, mientras carga, se cambia
+  // entera por un indicador, y eso cerraba la ventana del cierre antes de su resumen final.
+  const loadedFor = useRef<string | null>(null);
 
   /** Recarga las cajas; devuelve la abierta (o null), para quien necesite saberlo ya. */
   const fetchSessions = useCallback(async (): Promise<RegisterSession | null> => {
     if (!activeBusiness?.id) return null;
-    setIsLoading(true);
+    if (loadedFor.current !== activeBusiness.id) setIsLoading(true);
 
     const { data, error } = await supabase
       .from('cash_register_sessions')
@@ -115,6 +119,7 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
       setBySeller([]);
     }
 
+    loadedFor.current = activeBusiness.id;
     setIsLoading(false);
     return current;
   }, [activeBusiness?.id, sessionsKey]);
@@ -173,6 +178,12 @@ export function useCashRegister(sellerSessionIds: string[] = []) {
     setIsWorking(false);
 
     if (error) {
+      if (/ya está cerrada/i.test(error.message ?? '')) {
+        // Se cerró en otro equipo o en otra pestaña: se recarga y la ventana lo dice.
+        toast.info('Esta caja ya estaba cerrada');
+        await fetchSessions();
+        return false;
+      }
       console.error('Error closing register:', error);
       toast.error(error.message || 'No se pudo cerrar la caja');
       return false;

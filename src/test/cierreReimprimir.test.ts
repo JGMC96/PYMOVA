@@ -32,8 +32,8 @@ describe('reimprimir un cierre del historial', () => {
       withdrawal: 291.2, keep: 90, withdrawalsBefore: 0, cardTerminal: null, notes: 'Todo bien',
     });
     expect(doc.payments).toEqual([
-      { method: 'card', label: 'Tarjeta', count: 3, amount: 420 },
-      { method: 'cash', label: 'Efectivo', count: 1, amount: 291.2 },
+      { method: 'card', label: 'Tarjeta', count: 3, amount: 420, refunded: 0 },
+      { method: 'cash', label: 'Efectivo', count: 1, amount: 291.2, refunded: 0 },
     ]);
     const html = renderClosingBody({ name: 'Tienda' }, doc);
     expect(html).toMatch(/Esperado en el cajón<\/span><span>381,20 €/);

@@ -398,7 +398,9 @@ export function renderClosingBody(biz: TicketBusiness, c: ClosingDoc): string {
   const neg = (n: number | null) => (n === null ? '—' : n > 0 ? `−${eur(n)}` : eur(0));
   const date = (iso: string) => ticketDate(new Date(iso));
   const payments = c.payments.length
-    ? c.payments.map((p) => row(`${p.label} (${p.count})`, money(p.amount))).join('')
+    ? c.payments.map((p) => row(`${p.label} (${p.count})`, money(p.amount))
+      // Lo devuelto con esa forma de pago (con tarjeta, el datáfono marca lo cobrado menos esto).
+      + (p.refunded ? row(`  Devuelto con ${p.label.toLowerCase()}`, neg(p.refunded), 'small') : '')).join('')
     : '<div class="muted small">Sin ventas en el turno</div>';
   const diff = c.difference === null
     ? '—'
@@ -429,6 +431,7 @@ export function renderClosingBody(biz: TicketBusiness, c: ClosingDoc): string {
   ${row('Retirado al banco', eur(c.withdrawal))}
   ${row('Queda en caja', eur(c.keep), 'total bold')}
   ${c.cardTerminal !== null ? row('Datáfono', eur(c.cardTerminal)) : ''}
+  ${c.cardTerminal !== null && c.cardExpected != null ? row('Tarjeta en PYMOVA', eur(c.cardExpected)) : ''}
   ${c.notes ? `<hr/><div class="small">${multiline(c.notes)}</div>` : ''}`;
 }
 

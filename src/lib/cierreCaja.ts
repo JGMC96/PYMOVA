@@ -69,6 +69,85 @@ export function cashOutcome(counted: number, expected: number): { difference: nu
     : { difference, text: `Sobran ${abs} €`, ok: false };
 }
 
+/** Una fila del resumen por forma de pago (get_register_summary). Importes null a ciegas. */
+export interface SummaryRowLike {
+  payment_method: string;
+  sales_count: number | string;
+  total_amount: number | string | null;
+  refunds_count?: number | string | null;
+  refunds_amount: number | string | null;
+}
+
+/** Lo vendido, lo devuelto y lo neto de una forma de pago en la caja. */
+export interface MethodTotals {
+  method: string;
+  salesCount: number;
+  refundsCount: number;
+  /** Cobrado con esa forma de pago; null a ciegas. */
+  sold: number | null;
+  /** Devuelto con esa forma de pago (en un cambio, solo la diferencia devuelta); null a ciegas. */
+  refunded: number | null;
+  /** Lo que de verdad entró por esa forma de pago: cobrado − devuelto; null a ciegas. */
+  net: number | null;
+}
+
+/**
+ * «Cambio»: el crédito de un cambio paga el artículo nuevo. No es dinero: entra como venta y sale
+ * como devolución por lo mismo, así que no suma en los totales de la caja.
+ */
+export const EXCHANGE_METHOD = 'exchange';
+
+const numOrNull = (v: number | string | null | undefined) =>
+  v === null || v === undefined || v === '' ? null : Number(v);
+
+/** Cada forma de pago con lo vendido, lo devuelto y lo neto (una devolución a tarjeta resta). */
+export function methodTotals(summary: SummaryRowLike[]): MethodTotals[] {
+  return summary.map((r) => {
+    const sold = numOrNull(r.total_amount);
+    const refundedRaw = numOrNull(r.refunds_amount);
+    // A ciegas llegan los dos a null; si solo falta lo devuelto, es que no hubo.
+    const refunded = sold === null ? refundedRaw : round2(refundedRaw ?? 0);
+    return {
+      method: r.payment_method,
+      salesCount: Number(r.sales_count ?? 0),
+      refundsCount: Number(r.refunds_count ?? 0),
+      sold: sold === null ? null : round2(sold),
+      refunded,
+      net: sold === null ? null : round2(sold - (refunded ?? 0)),
+    };
+  });
+}
+
+/**
+ * Lo que debería marcar el datáfono: la tarjeta cobrada menos la devuelta con tarjeta (también la
+ * diferencia que se devuelve en un cambio a un artículo más barato). null a ciegas o sin tarjeta.
+ */
+export function cardExpected(summary: SummaryRowLike[]): MethodTotals | null {
+  const card = methodTotals(summary).find((m) => m.method === 'card');
+  return card && card.net !== null ? card : null;
+}
+
+/** Total de ventas de la caja para la tabla de Caja: sin «Cambio», que no es dinero. */
+export function registerSalesTotal(summary: SummaryRowLike[]): number {
+  return round2(methodTotals(summary)
+    .filter((m) => m.method !== EXCHANGE_METHOD)
+    .reduce((s, m) => s + (m.sold ?? 0), 0));
+}
+
+/** Formas de pago que salen en el cierre: las que tuvieron ventas o devoluciones. */
+export function closingPayments(summary: SummaryRowLike[], labels: Record<string, string>): ClosingDoc['payments'] {
+  return methodTotals(summary)
+    .filter((m) => m.salesCount > 0 || m.refundsCount > 0 || (m.refunded ?? 0) > 0)
+    .map((m) => ({
+      method: m.method,
+      label: labels[m.method] ?? m.method,
+      count: m.salesCount,
+      amount: m.sold,
+      // En «Cambio» lo devuelto es el mismo crédito que pagó lo nuevo: no se repite.
+      refunded: m.method === EXCHANGE_METHOD ? 0 : m.refunded,
+    }));
+}
+
 export interface WithdrawalPlan {
   /** Lo que se apunta como «Retirada al banco» antes de cerrar. */
   withdrawal: number;
@@ -127,7 +206,7 @@ export function closingDocFromHistory(p: {
     opened_by_employee_id?: string | null;
     closed_by_employee_id?: string | null;
   };
-  summary: { payment_method: string; sales_count: number | string; total_amount: number | string | null; refunds_amount: number | string | null }[];
+  summary: SummaryRowLike[];
   movements: { movement_type: string; amount: number | string; reason: string; created_at: string; voided_at: string | null }[];
   personName: (id: string | null | undefined) => string | null;
   labels: Record<string, string>;
@@ -151,14 +230,7 @@ export function closingDocFromHistory(p: {
     openedBy: p.personName(p.session.opened_by_employee_id),
     closedBy: p.personName(p.session.closed_by_employee_id),
     opening: round2(num(p.session.opening_amount) ?? 0),
-    payments: p.summary
-      .filter((r) => Number(r.sales_count) > 0)
-      .map((r) => ({
-        method: r.payment_method,
-        label: p.labels[r.payment_method] ?? r.payment_method,
-        count: Number(r.sales_count),
-        amount: num(r.total_amount),
-      })),
+    payments: closingPayments(p.summary, p.labels),
     cashRefunds: num(cashRow?.refunds_amount) ?? 0,
     cashIn: sum('cash_in'),
     expenses: sum('expense'),
@@ -180,8 +252,11 @@ export interface ClosingDoc {
   openedBy: string | null;
   closedBy: string | null;
   opening: number;
-  /** Ventas por forma de pago; importe null en arqueo a ciegas. */
-  payments: { method: string; label: string; count: number; amount: number | null }[];
+  /**
+   * Ventas por forma de pago; importe null en arqueo a ciegas. `refunded`: lo devuelto con esa
+   * forma de pago (0 si nada; null a ciegas). En «Cambio» va a 0: no es dinero.
+   */
+  payments: { method: string; label: string; count: number; amount: number | null; refunded?: number | null }[];
   cashRefunds: number | null;
   cashIn: number | null;
   expenses: number | null;
@@ -192,5 +267,7 @@ export interface ClosingDoc {
   withdrawal: number;
   keep: number;
   cardTerminal: number | null;
+  /** Lo que debería marcar el datáfono (tarjeta cobrada − devuelta); solo si se escribió el datáfono. */
+  cardExpected?: number | null;
   notes: string | null;
 }
